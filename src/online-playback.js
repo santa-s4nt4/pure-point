@@ -35,111 +35,137 @@ export async function connectVimeo(frame, observe, onReport, onError) {
   const { default: Player } = await import('@vimeo/player');
   if (!frame.isConnected) return null;
   const player = new Player(frame);
-  let closed = false, pending, audio, running = false, ready = false;
-  let state = { time: 0, playing: false, volume: 1, muted: false, rate: 1 };
+  let closed = false, ready = false, started = false;
+  let playback, position, seeking, seekTimeout, requestedPlaying, requestedMute;
+  let audio = {};
+  let duration = Infinity;
+  const muted = new URL(frame.src).searchParams.get('muted') === '1';
+  let state = { time: 0, at: Date.now(), playing: false, volume: 1, muted, rate: 1 };
   const emit = (change, options) => {
-    state = { ...state, ...change };
-    if (!closed && observe) onReport(state, options);
+    if (closed) return;
+    const time = Number.isFinite(change.time) ? change.time : currentTime(state);
+    state = { ...state, ...change, time, at: Date.now() };
+    onReport(state, options);
   };
+  function played() {
+    started = true;
+    updatePosition();
+  }
   const events = {
     play: ({ seconds }) => emit({ time: seconds, playing: true }),
+    playing: ({ seconds }) => {
+      if (requestedMute) setAudio({ muted: true });
+      emit({ time: seconds, playing: true, buffering: false });
+      played();
+    },
     pause: ({ seconds }) => emit({ time: seconds, playing: false }),
     ended: ({ seconds }) => emit({ time: seconds, playing: false }),
-    timeupdate: ({ seconds }) => emit({ time: seconds }),
+    timeupdate: ({ seconds, duration: length }) => {
+      if (length > 0) duration = length;
+      emit({ time: seconds });
+      if (state.playing) played();
+    },
     seeked: ({ seconds }) => emit({ time: seconds }, { seek: true }),
     playbackratechange: ({ playbackRate }) => emit({ rate: playbackRate }),
+    bufferstart: () => emit({ buffering: true }),
+    bufferend: () => emit({ buffering: false }),
     volumechange({ volume, muted }) {
       if (typeof muted === 'boolean') emit({ volume, muted });
       else player.getMuted().then((muted) => emit({ volume, muted })).catch(() => {});
     },
     error: () => onError('error'),
   };
-  for (const [event, listener] of Object.entries(events))
-    if (observe || event === 'error') player.on(event, listener);
+  for (const [event, listener] of Object.entries(events)) player.on(event, listener);
 
-  function setSound(next, current = {}) {
-    const actions = [];
-    const muteChanged = typeof next.muted === 'boolean' && next.muted !== current.muted;
-    if (muteChanged && next.muted) actions.push(player.setMuted(true));
-    if (Number.isFinite(next.volume) && next.volume !== current.volume)
-      actions.push(player.setVolume(next.volume));
-    if (muteChanged && !next.muted) actions.push(player.setMuted(false));
-    return actions;
-  }
-
-  async function update() {
-    if (running || !ready || closed) return;
-    running = true;
-    try {
-      while ((pending || audio) && !closed) {
-        const next = pending;
-        const sound = { ...next?.playback, ...audio };
-        pending = audio = null;
-        if (!next) {
-          await Promise.allSettled(setSound(sound));
-          if (observe && !closed && !audio) {
-            const [volume, muted] = await Promise.all([player.getVolume(), player.getMuted()]);
-            if (!audio) emit({ volume, muted });
-          }
-          continue;
-        }
-        const { playback, seek } = next;
-        // Apply only controls which changed. Repeated updates do not reset a
-        // playing video to the old timestamp when another layer is edited.
-        const [paused, time, volume, muted, rate] = await Promise.all([
-          player.getPaused(), player.getCurrentTime(), player.getVolume(),
-          player.getMuted(), player.getPlaybackRate(),
-        ]);
-        if (closed) break;
-        if (pending || audio) {
-          if (pending) pending.seek ||= seek;
-          else pending = next;
-          continue;
-        }
-        const actions = setSound(sound, { volume, muted });
-        if (rate !== playback.rate) actions.push(player.setPlaybackRate(playback.rate));
-        const target = currentTime(playback);
-        if (seek || Math.abs(time - target) > 0.45)
-          actions.push(player.getDuration().then((duration) => player.setCurrentTime(Math.min(target, duration))));
-        await Promise.allSettled(actions);
-        if (closed || pending) continue;
-        if (playback.playing && paused)
-          await player.play().catch(() => onError('blocked'));
-        else if (!playback.playing && (!paused || actions.length))
-          await player.pause().catch(() => {});
-      }
-    } catch {
-      if (!closed) onError('error');
-    } finally {
-      running = false;
+  function setAudio(next) {
+    if (!ready) {
+      if (typeof next.muted === 'boolean') audio.muted = next.muted;
+      if (Number.isFinite(next.volume)) audio.volume = next.volume;
+      return;
     }
+    // Never queue audio behind play or seek. An embed can delay the response
+    // to either operation until media is buffered or playback is permitted.
+    const refresh = (request, field, type) => request.then((value) => {
+      if (observe && typeof value === type) emit({ [field]: value });
+    }).catch(() => {});
+    const changeVolume = Number.isFinite(next.volume) && next.volume !== state.volume;
+    if (changeVolume) refresh(player.setVolume(next.volume), 'volume', 'number');
+    if (typeof next.muted === 'boolean') requestedMute = next.muted;
+    if (typeof next.muted === 'boolean' || (changeVolume && requestedMute))
+      refresh(player.setMuted(requestedMute), 'muted', 'boolean');
   }
 
-  player.ready().then(async () => {
+  function updatePosition() {
+    // Seeking before the first play can itself start Vimeo playback. Wait for
+    // the requested start and only then catch up to the latest editor time.
+    if (!ready || !started || !position || closed || seeking) return;
+    const { state: destination, seek } = position;
+    position = null;
+    const target = Math.min(currentTime(destination), duration);
+    const gap = Math.abs(currentTime(state) - target);
+    if (gap <= (seek ? 0.03 : 0.45)) return;
+    const request = player.setCurrentTime(target);
+    seeking = request;
+    const complete = () => {
+      if (seeking !== request) return;
+      clearTimeout(seekTimeout);
+      seeking = null;
+      updatePosition();
+    };
+    seekTimeout = setTimeout(complete, 2000);
+    request.then((seconds) => {
+      if (seeking === request && Number.isFinite(seconds)) emit({ time: seconds });
+    }).catch(() => {}).finally(complete);
+  }
+
+  function updatePlaying() {
+    if (!playback || requestedPlaying === playback.playing) return;
+    const wasPlaying = requestedPlaying;
+    requestedPlaying = playback.playing;
+    if (requestedPlaying) {
+      if (state.playing) return;
+      player.play().then(played).catch(() => {
+        if (!closed && playback.playing && !state.playing) onError('blocked');
+      });
+    } else if (state.playing || wasPlaying) player.pause().catch(() => {});
+  }
+
+  player.ready().then(() => {
     if (closed) return;
     ready = true;
-    if (pending || audio) update();
-    if (!observe) return;
-    const [time, paused, volume, muted, rate] = await Promise.all([
-      player.getCurrentTime(), player.getPaused(), player.getVolume(),
-      player.getMuted(), player.getPlaybackRate(),
-    ]);
-    if (!closed) emit({ time, playing: !paused, volume, muted, rate });
+    player.setAutopause(false).catch(() => {});
+    setAudio(audio);
+    if (playback?.rate !== undefined && playback.rate !== state.rate)
+      player.setPlaybackRate(playback.rate).catch(() => {});
+    updatePlaying();
+    // Some autoplay events can precede the subscription. This check is
+    // advisory and cannot delay audio or transport commands.
+    player.getPaused().then((paused) => {
+      if (!closed && paused === false && !started && !state.playing) {
+        emit({ playing: true });
+        played();
+      }
+    }).catch(() => {});
   }).catch(() => {
     if (!closed) onError('error');
   });
   return {
-    apply(playback, seek) {
-      pending = { playback, seek: seek || pending?.seek };
-      audio = null;
-      update();
+    apply(next, seek) {
+      const volume = playback?.volume !== next.volume ? next.volume : undefined;
+      const muted = playback?.muted !== next.muted ? next.muted : undefined;
+      const rateChanged = playback?.rate !== next.rate && state.rate !== next.rate;
+      playback = next;
+      if (!observe || seek) position = { state: next, seek: seek || position?.seek };
+      if (volume !== undefined || muted !== undefined) setAudio({ volume, muted });
+      if (!ready) return;
+      if (rateChanged) player.setPlaybackRate(next.rate).catch(() => {});
+      updatePlaying();
+      updatePosition();
     },
-    setAudio(next) {
-      audio = { ...audio, ...next };
-      update();
-    },
+    setAudio,
     close() {
       closed = true;
+      clearTimeout(seekTimeout);
       player.destroy().catch(() => {});
     },
   };

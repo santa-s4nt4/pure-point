@@ -65,6 +65,7 @@ export function chooseColor(
   let hsv = hsvFromRgb(start.rgb),
     alpha = start.alpha ?? 1,
     paint = initial || null,
+    mixed = anchor.hasAttribute('data-mixed'),
     pending = false,
     sampling = false;
   const dialog = document.createElement('dialog');
@@ -98,11 +99,13 @@ export function chooseColor(
     const type = document.createElement('select');
     type.setAttribute('aria-label', 'Paint type');
     type.innerHTML =
+      (mixed ? '<option value="mixed" disabled>Mixed</option>' : '') +
       '<option value="solid">Solid</option><option value="none">No paint</option>';
     $('.paint-type').replaceWith(type);
     type.onchange = () => {
       if (type.value === 'none') {
         pending = true;
+        mixed = false;
         paint = null;
         onPreview(null);
         sync();
@@ -115,7 +118,8 @@ export function chooseColor(
   }
   function publish(edited) {
     const next = current();
-    if (next !== paint) {
+    if (mixed || next !== paint) {
+      mixed = false;
       paint = next;
       pending = true;
       onPreview(paint);
@@ -254,7 +258,7 @@ export function chooseColor(
       `Saturation ${percent(hsv.s)}%, brightness ${percent(hsv.v)}%`
     );
     const type = $('[aria-label="Paint type"]');
-    if (type) type.value = paint ? 'solid' : 'none';
+    if (type) type.value = mixed ? 'mixed' : paint ? 'solid' : 'none';
   }
   const fromPoint = (e) => {
     const r = sv.getBoundingClientRect();

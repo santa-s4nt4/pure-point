@@ -87,18 +87,21 @@ const youtubeStub = () => {
   window.onYouTubeIframeAPIReady();
 };
 
-const vimeoStub = () => {
+const vimeoStub = (waitForPlayback = false) => {
   const announce = (event, data) => parent.postMessage({ event, data }, '*');
   const state = {
     time: 0,
-    playing: new URLSearchParams(location.search).get('autoplay') === '1',
+    playing: !waitForPlayback && new URLSearchParams(location.search).get('autoplay') === '1',
     volume: 1,
     muted: new URLSearchParams(location.search).get('muted') === '1',
     rate: 1,
   };
+  let hasPlayed = state.playing;
   const playing = (value) => {
     state.playing = value;
+    hasPlayed ||= value;
     announce(value ? 'play' : 'pause', { seconds: state.time });
+    if (value) announce('playing', { seconds: state.time });
   };
   const seek = (value) => {
     state.time = value;
@@ -111,6 +114,7 @@ const vimeoStub = () => {
   const methods = {
     ping() {},
     addEventListener() {},
+    setAutopause() {},
     getPaused: () => !state.playing,
     getCurrentTime: () => state.time,
     getVolume: () => state.volume,
@@ -126,8 +130,10 @@ const vimeoStub = () => {
   addEventListener('message', (event) => {
     if (event.source !== parent) return;
     const { method, value } = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-    if (methods[method])
-      parent.postMessage({ method, value: methods[method](value) }, '*');
+    if (!methods[method] || (waitForPlayback && !hasPlayed && method === 'setCurrentTime')) return;
+    const result = methods[method](value);
+    if (waitForPlayback && method === 'play') return;
+    parent.postMessage({ method, value: result }, '*');
   });
   window.testPlayer = {
     playVideo: methods.play,
@@ -140,6 +146,27 @@ const vimeoStub = () => {
   window.testState = state;
   announce('ready');
 };
+
+test('Vimeo starts and restores editor audio without waiting for a seek or play reply', async ({ page, context }) => {
+  await context.route('https://player.vimeo.com/video/**', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<script>(' + vimeoStub.toString() + ')(true)</script>',
+  }));
+  await page.goto('/');
+  await page.locator('[data-action="tool-embed"]').click();
+  await page.getByLabel('Video URL').fill('https://vimeo.com/146022717');
+  await page.getByRole('button', { name: 'Embed', exact: true }).click();
+  const viewer = await openViewer(page);
+  const editor = page.locator('.artboard .video-surface');
+  await editor.hover();
+  await editor.getByRole('button', { name: 'Play Vimeo video' }).click();
+  const source = await (await editor.locator('iframe').elementHandle()).contentFrame();
+  const target = await (await viewer.locator('.present-frame iframe').elementHandle()).contentFrame();
+  await expect.poll(() => source.evaluate(() => window.testState)).toMatchObject({ playing: true, muted: true });
+  await expect.poll(() => target.evaluate(() => window.testState)).toMatchObject({ playing: true, muted: false });
+  await viewer.close();
+  await expect.poll(() => source.evaluate(() => window.testState)).toMatchObject({ playing: true, muted: false });
+});
 
 for (const provider of ['YouTube', 'Vimeo']) {
   test(provider + ' player control is relayed from its embedded frame to the presentation', async ({ page, context }) => {

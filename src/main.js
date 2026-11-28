@@ -870,9 +870,13 @@ const wrapAngle = (angle) => {
   if (degrees > 180) return degrees - 360;
   return degrees;
 };
-function field(label, key, value, min, max, scope = 'object') {
+function field(label, key, value, min, max, scope = 'object', scrubStart) {
   const factor = dimension(key);
-  const input = `<input aria-label="${label}" type="number" step="any" data-scope="${scope}" data-field="${key}" value="${Number((Number(value) * factor).toFixed(2))}" min="${min * factor}" max="${max * factor}">`;
+  const displayed = value == null ? '' : +(value * factor).toFixed(2);
+  const mixed = value == null && Number.isFinite(scrubStart)
+    ? ` placeholder="Mixed" data-scrub-start="${scrubStart * factor}"`
+    : '';
+  const input = `<input aria-label="${label}" type="number" step="any" data-scope="${scope}" data-field="${key}" value="${displayed}" min="${min * factor}" max="${max * factor}"${mixed}>`;
   if (key === 'rotation')
     return `<label class="field">Rotation<span class="angle-input" title="Counterclockwise angle">${icon('rotation', 12)}${input}<span aria-hidden="true">°</span></span></label>`;
   return `<label class="field">${label}${input}</label>`;
@@ -885,18 +889,46 @@ const paintLabel = (color) => {
       : '';
   return color.slice(1, 7).toUpperCase() + opacity;
 };
-const swatch = (label, col, key) =>
-  `<div class="property"><span>${esc(label)}</span><button type="button" class="swatch" aria-haspopup="dialog" aria-label="${esc(label)}" data-color="${key}" data-value="${esc(col || '')}"><i style="background:${esc(col || 'transparent')}"></i><span>${esc(paintLabel(col))}</span></button></div>`;
+const swatch = (label, col, key, mixed = false) =>
+  `<div class="property"><span>${esc(label)}</span><button type="button" class="swatch" aria-haspopup="dialog" aria-label="${esc(label)}" data-color="${key}" data-value="${esc(col || '')}"${mixed ? ' data-mixed' : ''}><i${mixed ? '' : ` style="background:${esc(col || 'transparent')}"`}></i><span>${esc(mixed ? 'Mixed' : paintLabel(col))}</span></button></div>`;
+
+const fillable = (o) =>
+  o.kind === 'text' || (vectorKinds.has(o.kind) && o.kind !== 'line');
+const paintTargets = {
+  color: hasTextFrame,
+  fill: fillable,
+  stroke: (o) => vectorKinds.has(o.kind),
+};
+const textStyles = (o) => [
+  o,
+  ...(o.paragraphs || []).flatMap((p) => [p.base, ...p.runs]),
+];
+
+function styledSelection(entries) {
+  const objects = [];
+  function visit(o) {
+    if (o.locked || o.hidden) return;
+    if (o.kind === 'group') o.items.forEach(visit);
+    else objects.push(o);
+  }
+  for (const entry of entries)
+    if (!entry.locked && !entry.hidden) visit(entry.object);
+  return objects;
+}
+
 function editPaint(button) {
   const key = button.dataset.color,
-    slide = active(),
-    target = key === 'bg' ? slide : selected();
-  if (!target || (key !== 'bg' && selectedEntries().some((e) => e.locked)))
-    return;
-  const styles = [target];
-  if (key === 'color')
-    for (const p of target.paragraphs || []) styles.push(p.base, ...p.runs);
-  const editing = editor?.o === target ? editor : null;
+    entries = selectedEntries();
+  const shared = entries.length > 1 || entries[0]?.object.kind === 'group';
+  const targets =
+    key === 'bg'
+      ? [active()]
+      : shared
+        ? styledSelection(entries).filter(paintTargets[key])
+        : entries.filter((e) => !e.locked).map((e) => e.object);
+  if (!targets.length) return;
+  const styles = key === 'color' ? targets.flatMap(textStyles) : targets;
+  const editing = targets.includes(editor?.o) ? editor : null;
   const mark = editing?.remember();
   let before;
   chooseColor(button, {
@@ -910,6 +942,7 @@ function editPaint(button) {
       before ??= snapshot();
       for (const style of styles) style[key] = value;
       button.dataset.value = value || '';
+      button.removeAttribute('data-mixed');
       button.querySelector('i').style.background = value || 'transparent';
       button.querySelector('span').textContent = paintLabel(value);
       presentation.publish();
@@ -917,7 +950,9 @@ function editPaint(button) {
         $('.artboard > .scene').style.background = value;
         const label = $('.artboard .slide-page-number .item-text');
         if (label) label.style.color = pageNumberColor(value);
-      } else {
+        return;
+      }
+      for (const target of targets) {
         const node = $('.artboard [data-id="' + CSS.escape(target.id) + '"]');
         if (key === 'color') {
           node
@@ -1015,6 +1050,51 @@ function textButtons(o) {
     })
     .join('');
 }
+const sharedValue = (values) =>
+  values.every((value) => value === values[0]) ? values[0] : null;
+
+function selectionStylePanels(entries) {
+  const objects = styledSelection(entries);
+  const paint = (label, key) => {
+    const targets = objects.filter(paintTargets[key]);
+    const styles = key === 'color' ? targets.flatMap(textStyles) : targets;
+    const values = styles.map((style) => style[key] ?? null);
+    return values.length
+      ? swatch(label, values[0], key, values.some((value) => value !== values[0]))
+      : '';
+  };
+  let html = '';
+  const text = objects.filter(hasTextFrame).flatMap(textStyles);
+  if (text.length) {
+    const families = new Set(fonts.map((font) => font.family));
+    const faceFamilies = new Map(
+      fonts.flatMap(({ full, postscript, family }) => [
+        [full, family], [postscript, family],
+      ])
+    );
+    const normalizedFonts = text
+      .flatMap(({ font, eastAsianFont }) => [font, eastAsianFont])
+      .filter(Boolean)
+      .map((name) => families.has(name) ? name : faceFamilies.get(name) || name);
+    const family = sharedValue(normalizedFonts);
+    const choices = [...new Set([...families, ...normalizedFonts])]
+      .map((name) => `<option value="${esc(name)}"${name === family ? ' selected' : ''}>${esc(name)}</option>`)
+      .join('');
+    const mixed = family == null ? '<option value="" disabled selected>Mixed</option>' : '';
+    const size = sharedValue(text.map((style) => style.size));
+    html += section(
+      'Text',
+      `<div class="form-grid"><label class="field wide">Font family<select data-font="selection" aria-label="Font family">${mixed}${choices}</select></label>${field('Size (pt)', 'size', size, 1, 4000, 'selection', text[0].size)}</div>` +
+        paint('Text color', 'color')
+    );
+  }
+  const fill = paint('Fill', 'fill');
+  const stroke = paint('Stroke color', 'stroke');
+  if (fill) html += section('Appearance', fill);
+  if (stroke) html += section('Stroke', stroke);
+  return html;
+}
+
 function properties() {
   if (numberAdjustment) return;
   const o = selected(),
@@ -1089,7 +1169,7 @@ function properties() {
           '<div class="layer-set">' +
           options +
           '</div>'
-      );
+      ) + selectionStylePanels(layers);
     return;
   }
   if (!o) {
@@ -1167,11 +1247,7 @@ function properties() {
         `<div class="form-grid"><label class="field wide">Font family<select data-font="family" aria-label="Font family">${families.map((f) => `<option${f === family ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label><label class="field">Style<select data-font="face" aria-label="Style">${members.map((f) => `<option value="${esc(f.full)}"${f.style === style ? ' selected' : ''}>${esc(f.style)}</option>`).join('')}</select></label>${field('Size (pt)', 'size', o.size, 1, 4000)}${field('Letter spacing (pt)', 'letterSpacing', o.letterSpacing || 0, -40, 40)}${lineSelect}</div><div class="segmented">${textButtons(o)}</div>${swatch('Text color', o.color, 'color')}`
       );
     }
-    if (
-      ['rect', 'ellipse', 'triangle', 'roundRect', 'callout', 'path', 'text'].includes(
-        o.kind
-      )
-    )
+    if (fillable(o))
       html += section('Appearance', swatch('Fill', o.fill, 'fill'));
     if (vectorKinds.has(o.kind))
       html += strokePanel(o, { section, field, swatch }, vectorEdit?.selected);
@@ -1185,7 +1261,7 @@ function properties() {
         'PowerPoint object',
         '<p class="hint">Simplified preview. The original object is preserved in PowerPoint.</p>'
       );
-    container.innerHTML = html;
+    container.innerHTML = html + (o.kind === 'group' ? selectionStylePanels(layers) : '');
   }
 }
 function render(refreshPreview = true) {
@@ -1212,9 +1288,14 @@ function updateGrid(key, value) {
   renderBoard();
   properties();
 }
-function updateObject(key, value) {
-  const o = selected();
-  if (!o || selectedEntries().some((e) => e.locked)) return;
+function updateObject(key, value, acrossSelection = false) {
+  const selectedObject = selected();
+  const entries = selectedEntries();
+  const objects = acrossSelection
+    ? styledSelection(entries).filter(hasTextFrame)
+    : selectedObject && entries.every((entry) => !entry.locked)
+      ? [selectedObject]
+      : [];
   const runStyle = [
     'font',
     'size',
@@ -1229,13 +1310,13 @@ function updateObject(key, value) {
   const differs = (style) =>
     style[key] !== value ||
     (key === 'font' && style.eastAsianFont && style.eastAsianFont !== value);
-  const mixed = o.paragraphs?.some((p) =>
-    runStyle
-      ? differs(p.base) || p.runs.some(differs)
-      : paragraphStyle && p[key] !== value
+  const targets = objects.filter((o) =>
+    o[key] !== value ||
+    (runStyle && textStyles(o).some(differs)) ||
+    (paragraphStyle && o.paragraphs?.some((p) => p[key] !== value))
   );
-  if (o[key] === value && !mixed) return;
-  changeObject(o, () => {
+  if (!targets.length) return;
+  function apply(o) {
     const intrinsic =
       o.autoWidth && (runStyle || paragraphStyle) && measureTextBox(o);
     o[key] = value;
@@ -1270,7 +1351,9 @@ function updateObject(key, value) {
       o.w = Math.max(2, o.w + after.w - intrinsic.w);
       o.h = Math.max(1, o.h + after.h - intrinsic.h);
     }
-  });
+  }
+  if (acrossSelection) change(() => targets.forEach(apply));
+  else changeObject(selectedObject, () => apply(selectedObject));
 }
 function changeObject(o, apply) {
   const editing = editor?.o === o ? editor : null;
@@ -2609,10 +2692,13 @@ bindNumberFields($('#properties'), {
   preview(input) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   },
-  finish(input, keepFieldFocus) {
+  finish(input, keepFieldFocus, cancelled) {
     const { before } = numberAdjustment;
     numberAdjustment = null;
-    if (before && !editor?.creation && before.deck !== JSON.stringify(deck))
+    if (cancelled && input.dataset.scrubStart !== undefined && before) {
+      deck = JSON.parse(before.deck);
+      render();
+    } else if (before && !editor?.creation && before.deck !== JSON.stringify(deck))
       record(before);
     renderThumbs();
     properties();
@@ -2693,14 +2779,14 @@ document.addEventListener('change', (e) => {
       const degrees = wrapAngle(v);
       if (!numberAdjustment) input.value = degrees;
       updateObject(key, -degrees);
-    } else updateObject(key, v);
+    } else updateObject(key, v, scope === 'selection');
   }
   if (color === 'bg') {
     change(() => {
       active().bg = input.value;
     });
   } else if (color) updateObject(color, input.value);
-  if (font) updateObject('font', input.value);
+  if (font && input.value) updateObject('font', input.value, font === 'selection');
 });
 const coordinates = (e) => {
   const r = $('.artboard').getBoundingClientRect();

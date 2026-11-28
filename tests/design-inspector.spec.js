@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { strToU8, zipSync } from 'fflate';
 import { openFileWindow } from './document-window.js';
 
 test('Design changes apply immediately and preserve the live text selection', async ({
@@ -57,4 +58,101 @@ test('Design changes apply immediately and preserve the live text selection', as
   const reopened = page.locator('.artboard .item[data-id]');
   expect(await reopened.evaluate((node) => node.style.transform)).toContain('rotate(-30deg)');
   await expect(reopened).toHaveText('Hello world');
+});
+
+test('Design applies common text and paint properties to an applicable mixed selection', async ({ page }, info) => {
+  await page.goto('/');
+  const parts = await page.evaluate(async () => {
+    const { blankDeck, shape, textItem } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const deck = blankDeck();
+    deck.slides[0].items.push(
+      textItem('First', 70, 75, 135, 50, 16, { font: 'Arial', italic: true, color: '#221155' }),
+      shape('rect', 'Labeled shape', 360, 75, 150, 65, {
+        text: 'Second', font: 'Times New Roman', size: 28, bold: true,
+        color: '#884455', fill: '#AA3355', stroke: '#634166', strokeWidth: 3,
+      }),
+      shape('ellipse', 'Ellipse', 660, 75, 150, 65, {
+        fill: '#66BFA0', stroke: '#003344', strokeWidth: 6,
+      }),
+      textItem('Unselected', 660, 320, 160, 50, 20, { font: 'Menlo', color: '#555555' })
+    );
+    return exportDeck(deck).xml;
+  });
+  page = await openFileWindow(page, {
+    name: 'mixed-design.pptx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    buffer: Buffer.from(zipSync(Object.fromEntries(
+      Object.entries(parts).map(([path, xml]) => [path, strToU8(xml)])
+    ))),
+  });
+  const items = page.locator('.artboard > .scene > [data-id]');
+  for (let index = 0; index < 3; index++)
+    await items.nth(index).click({ modifiers: index ? ['Shift'] : [] });
+  const first = items.nth(0).locator('.item-text');
+  const second = items.nth(1).locator('.item-text');
+  const unselected = items.nth(3).locator('.item-text');
+  const font = page.getByLabel('Font family', { exact: true });
+  const size = page.getByRole('spinbutton', { name: 'Size (pt)', exact: true });
+  await expect(font).toHaveValue('');
+  await expect(size).toHaveAttribute('placeholder', 'Mixed');
+
+  await font.selectOption('Georgia');
+  await expect(first).toHaveCSS('font-family', /Georgia/);
+  await expect(second).toHaveCSS('font-family', /Georgia/);
+  await expect(unselected).toHaveCSS('font-family', /Menlo/);
+
+  await size.fill('24');
+  await size.press('Enter');
+  await expect(first).toHaveCSS('font-size', '24px');
+  await expect(second).toHaveCSS('font-size', '24px');
+  await expect(first).toHaveCSS('font-style', 'italic');
+  await expect(second).toHaveCSS('font-weight', '700');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(size).toHaveAttribute('placeholder', 'Mixed');
+  await expect(first).toHaveCSS('font-size', '16px');
+  await expect(second).toHaveCSS('font-size', '28px');
+  await expect(first).toHaveCSS('font-family', /Georgia/);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(first).toHaveCSS('font-size', '24px');
+
+  const setColor = async (label, hex) => {
+    const swatch = page.getByRole('button', { name: label, exact: true });
+    await expect(swatch).toContainText('Mixed');
+    await swatch.click();
+    const value = page.getByLabel('Hex color', { exact: true });
+    await value.fill('');
+    await value.fill(hex);
+    await value.press('Enter');
+    await expect(swatch).toContainText(hex);
+  };
+  await setColor('Text color', 'B02044');
+  await expect(first).toHaveCSS('color', 'rgb(176, 32, 68)');
+  await expect(second).toHaveCSS('color', 'rgb(176, 32, 68)');
+  await expect(unselected).toHaveCSS('color', 'rgb(85, 85, 85)');
+  await setColor('Fill', '66BFA0');
+  await setColor('Stroke color', '0A4B8C');
+  const geometry = (index) => items.nth(index).locator('.geometry [stroke-width]').first();
+  await expect(geometry(1)).toHaveAttribute('stroke', '#0A4B8C');
+  await expect(geometry(2)).toHaveAttribute('stroke', '#0A4B8C');
+  await expect(geometry(1)).toHaveAttribute('stroke-width', '3');
+  await expect(geometry(2)).toHaveAttribute('stroke-width', '6');
+  // One undo restores both original strokes while retaining the shared fill.
+  await page.locator('.p-menu').focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(geometry(1)).toHaveAttribute('stroke', '#634166');
+  await expect(geometry(2)).toHaveAttribute('stroke', '#003344');
+  await expect(page.getByRole('button', { name: 'Fill', exact: true })).toContainText('66BFA0');
+
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  const download = page.waitForEvent('download');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  const path = info.outputPath('mixed-design-edited.pptx');
+  await (await download).saveAs(path);
+  page = await openFileWindow(page, path);
+  const reopened = page.locator('.artboard > .scene > [data-id]');
+  await expect(reopened.nth(0).locator('.item-text')).toHaveCSS('font-size', '24px');
+  await expect(reopened.nth(1).locator('.item-text')).toHaveCSS('font-family', /Georgia/);
+  await expect(reopened.nth(1).locator('.geometry [stroke-width]').first()).toHaveAttribute('stroke', '#0A4B8C');
+  await expect(reopened.nth(2).locator('.geometry [stroke-width]').first()).toHaveAttribute('stroke-width', '6');
 });

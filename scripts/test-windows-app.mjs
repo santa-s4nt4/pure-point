@@ -88,8 +88,22 @@ try {
   await page.getByRole('textbox', { name: 'Slide text' }).fill('Live display');
   await expect(projected).toContainText('Live display');
   await page.keyboard.press('Control+Enter');
-  const clip = await readFile(new URL('../tests/fixtures/two-seconds.mp4', import.meta.url));
   const artboard = page.locator('.artboard');
+  await artboard.dblclick({ position: { x: 45, y: 100 } });
+  await page.getByRole('textbox', { name: 'Slide text' }).fill('Another size');
+  await page.keyboard.press('Control+Enter');
+  const fontSize = page.getByLabel('Size (pt)', { exact: true });
+  await fontSize.fill('29');
+  await fontSize.press('Enter');
+  await expect(projected.getByText('Another size', { exact: true })).toHaveCSS('font-size', '29px');
+  await page.locator('.p-menu').focus();
+  await page.keyboard.press('Control+a');
+  await fontSize.fill('23');
+  await fontSize.press('Enter');
+  for (const value of ['Live display', 'Another size']) {
+    await expect(projected.getByText(value, { exact: true })).toHaveCSS('font-size', '23px');
+  }
+  const clip = await readFile(new URL('../tests/fixtures/two-seconds.mp4', import.meta.url));
   await artboard.evaluate((node, bytes) => {
     const transfer = new DataTransfer();
     transfer.items.add(new File([new Uint8Array(bytes)], 'smoke.mp4', { type: 'video/mp4' }));

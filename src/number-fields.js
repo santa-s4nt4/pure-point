@@ -3,6 +3,7 @@
 export function bindNumberFields(panel, { begin, preview, finish, available }) {
   const numberAt = (target) =>
     target.closest('.field')?.querySelector('input[type=number]');
+  const liveValue = (input) => +(input.value || input.dataset.scrubStart || 0);
   const step = (input, shift) => {
     const fine = [
       'letterSpacing',
@@ -30,7 +31,7 @@ export function bindNumberFields(panel, { begin, preview, finish, available }) {
     begin(input);
     adjust(
       input,
-      (+input.value || 0) +
+      liveValue(input) +
         (e.key === 'ArrowUp' ? 1 : -1) * step(input, e.shiftKey)
     );
     finish(input, true);
@@ -42,7 +43,7 @@ export function bindNumberFields(panel, { begin, preview, finish, available }) {
     drag = {
       input,
       x: e.clientX,
-      value: +input.value || 0,
+      value: liveValue(input),
       id: e.pointerId,
       active: false,
     };
@@ -72,11 +73,11 @@ export function bindNumberFields(panel, { begin, preview, finish, available }) {
     const { active, input, value } = drag;
     drag = null;
     if (!active) return;
-    if (cancel) adjust(input, value);
+    if (cancel && input.dataset.scrubStart === undefined) adjust(input, value);
     if (panel.hasPointerCapture(e.pointerId))
       panel.releasePointerCapture(e.pointerId);
     panel.classList.remove('scrubbing');
-    finish(input);
+    finish(input, false, cancel);
   }
   window.addEventListener('pointerup', (e) => end(e, false));
   window.addEventListener('pointercancel', (e) => end(e, true));

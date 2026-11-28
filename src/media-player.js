@@ -239,7 +239,7 @@ function onlineControls(host, online, controls, play, report, clear, observe) {
   }
 
   play.addEventListener('click', () => {
-    desired = { state: { ...initialPlayback, at: Date.now() }, seek: true };
+    desired = { state: { ...initialPlayback, at: Date.now() }, seek: online.provider === 'YouTube' };
     mount();
   });
 }
