@@ -372,6 +372,10 @@ fn main() {
             clipboard::read_canvas_clipboard,
             #[cfg(target_os = "macos")]
             clipboard::write_canvas_image,
+            #[cfg(target_os = "macos")]
+            clipboard::promise_canvas_image,
+            #[cfg(target_os = "macos")]
+            clipboard::cancel_canvas_image,
             clipboard::store_selection,
             clipboard::read_selection,
             new_document_window,

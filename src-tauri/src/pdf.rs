@@ -10,15 +10,21 @@ unsafe extern "C" {
         width: f64,
         height: f64,
         count: usize,
+        transparent: bool,
         error: *mut c_char,
         capacity: usize,
     ) -> i32;
 }
-fn render(path: &Path, html: String, width: f64, height: f64, count: usize) -> Result<(), String> {
-    let tmp = NamedTempFile::new_in(path.parent().ok_or("Invalid PDF destination.")?)
-        .map_err(|e| e.to_string())?;
+pub(crate) fn render(
+    path: &Path,
+    html: String,
+    width: f64,
+    height: f64,
+    count: usize,
+    transparent: bool,
+) -> Result<(), String> {
     let html = CString::new(html).map_err(|_| "The document contains an invalid character.")?;
-    let destination = CString::new(tmp.path().as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    let destination = CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut error = [0i8; 1024];
     // The native call retains no pointers after it returns. Its main-queue
     // completion is signalled before the worker releases either CString.
@@ -29,6 +35,7 @@ fn render(path: &Path, html: String, width: f64, height: f64, count: usize) -> R
             width,
             height,
             count,
+            transparent,
             error.as_mut_ptr(),
             error.len(),
         )
@@ -38,8 +45,6 @@ fn render(path: &Path, html: String, width: f64, height: f64, count: usize) -> R
             .to_string_lossy()
             .into_owned());
     }
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(path).map_err(|e| e.to_string())?;
     Ok(())
 }
 #[tauri::command]
@@ -63,7 +68,11 @@ pub async fn export_pdf(
     };
     let path = file.path().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        render(&path, html, width, height, count)?;
+        let tmp = NamedTempFile::new_in(path.parent().ok_or("Invalid PDF destination.")?)
+            .map_err(|e| e.to_string())?;
+        render(tmp.path(), html, width, height, count, false)?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(&path).map_err(|e| e.to_string())?;
         Ok(Some(path))
     })
     .await

@@ -6,27 +6,70 @@ use tauri::ipc::Response;
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn pp_read_canvas_clipboard(stored: *const c_char) -> *mut c_char;
-    fn pp_write_canvas_image(token: *const c_char, png: *const u8, length: usize) -> bool;
+    fn pp_promise_canvas_image(token: *const c_char) -> bool;
+    fn pp_cancel_canvas_image(token: *const c_char);
+    fn pp_copy_rendered_pdf(
+        token: *const c_char,
+        path: *const c_char,
+        width: usize,
+        height: usize,
+    ) -> bool;
     fn free(ptr: *mut c_void);
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn write_canvas_image(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let token = request
-        .headers()
-        .get("x-selection-token")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| uuid::Uuid::parse_str(v).ok())
-        .ok_or("Missing clipboard selection.")?;
-    let tauri::ipc::InvokeBody::Raw(png) = request.body() else {
-        return Err("Missing clipboard image.".into());
-    };
-    let token = CString::new(token.to_string()).unwrap();
-    if !unsafe { pp_write_canvas_image(token.as_ptr(), png.as_ptr(), png.len()) } {
-        return Err("Could not write the clipboard image.".into());
-    }
+pub fn promise_canvas_image(token: String) -> Result<bool, String> {
+    let token = CString::new(token).map_err(|_| "Invalid clipboard token.")?;
+    Ok(unsafe { pp_promise_canvas_image(token.as_ptr()) })
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn cancel_canvas_image(token: String) -> Result<(), String> {
+    let token = CString::new(token).map_err(|_| "Invalid clipboard token.")?;
+    unsafe { pp_cancel_canvas_image(token.as_ptr()) };
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn write_canvas_image(
+    token: String,
+    html: String,
+    width: f64,
+    height: f64,
+    count: usize,
+    pixel_width: usize,
+    pixel_height: usize,
+) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    if !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.
+        || height <= 0.
+        || count == 0
+        || pixel_width == 0
+        || pixel_height == 0
+        || pixel_width.max(pixel_height) > 16384
+        || pixel_width.saturating_mul(pixel_height) > 16_777_216
+    {
+        return Err("Invalid clipboard image dimensions.".into());
+    }
+    let token = CString::new(token).map_err(|_| "Invalid clipboard token.")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pdf = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+        crate::pdf::render(pdf.path(), html, width, height, count, true)?;
+        let path = CString::new(pdf.path().as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+        if !unsafe {
+            pp_copy_rendered_pdf(token.as_ptr(), path.as_ptr(), pixel_width, pixel_height)
+        } {
+            return Err("Could not turn the rendered selection into a PNG.".into());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(target_os = "macos")]

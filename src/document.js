@@ -42,20 +42,29 @@ export async function pdfDocument(deck, assets) {
       .scene{transform:scale(1.3333333333);transform-origin:0 0}
       *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
     }`;
-  // The detached PDF renderer can request the same disk-backed images as
-  // the canvas, one page at a time. Only native media tokens supply an origin.
+  return {
+    html: renderDocument(sections, css, assets),
+    width: deck.w,
+    height: deck.h,
+    count: slides.length,
+  };
+}
+
+// The detached WebKit renderer can request the same disk-backed images as
+// the canvas, one page at a time. Only native media tokens supply an origin.
+export function renderDocument(sections, css, assets) {
   const imageOrigins = new Set();
   for (const asset of Object.values(assets)) {
     if (asset?.token && /^http:\/\/127\.0\.0\.1:\d+\//.test(asset.url))
       imageOrigins.add(new URL(asset.url).origin);
   }
-  const html =
+  return (
     `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob: ${[...imageOrigins].join(' ')}; style-src 'unsafe-inline'; font-src data:;"><style>` +
     css.replace(/<\/style/gi, '<\\/style') +
     '</style></head><body><main>' +
     sections.join('') +
-    '</main></body></html>';
-  return { html, width: deck.w, height: deck.h, count: slides.length };
+    '</main></body></html>'
+  );
 }
 
 export async function exportPDF(deck, _base, assets, name) {

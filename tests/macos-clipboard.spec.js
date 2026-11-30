@@ -1,0 +1,65 @@
+import { test, expect } from '@playwright/test';
+import { execFile } from 'node:child_process';
+import { writeFile, readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+test('AppKit paste reads the photo, text and background from a copied deck', async ({ page }, info) => {
+  test.skip(process.platform !== 'darwin', 'Uses the macOS system pasteboard and WebKit.');
+  const binary = info.outputPath('clipboard-reader');
+  await run('clang', [
+    '-fobjc-arc', '-Wno-deprecated-declarations', '-framework', 'AppKit', '-framework', 'WebKit',
+    '-framework', 'ImageIO', '-framework', 'CoreGraphics', '-framework', 'UniformTypeIdentifiers',
+    'tests/macos-clipboard.m', 'src-tauri/src/pdf.m', 'src-tauri/native/clipboard.m', '-o', binary,
+  ]);
+  await page.route('**/clipboard-test', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><title>Clipboard test</title>',
+  }));
+  await page.goto('/clipboard-test');
+  const frame = await page.evaluate(async () => {
+    window.isTauri = true;
+    const { clipboardImage } = await import('/src/clipboard-image.js');
+    const { slide, shape, textItem } = await import('/src/model.js');
+    const asset = 'ppt/media/photograph.png';
+    const cover = slide('Cover', '#102030', [
+      shape('image', 'Photograph', 10, 10, 80, 45, { asset }),
+      textItem('見出し Title', 10, 60, 130, 30, 20, { color: '#ffffff' }),
+    ]);
+    const slides = [cover, slide('Second', '#436587')];
+    const assets = { [asset]: {
+      token: 'fixture', mime: 'image/png',
+      url: new URL('/tests/fixtures/clipboard-colors.png', location.origin).href,
+    } };
+    return clipboardImage({ slides, media: { assets } }, { w: 160, h: 100, slides });
+  });
+  const input = info.outputPath('frame.json');
+  const png = info.outputPath('pasted.png');
+  await writeFile(input, JSON.stringify(frame));
+  await run(binary, [input, info.outputPath('slides.pdf'), png], { timeout: 20000 });
+  const result = await page.evaluate(async data => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + data;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const rgb = (x, y) => [...ctx.getImageData(x, y, 1, 1).data].slice(0, 3);
+    const caption = ctx.getImageData(20, 120, 245, 56).data;
+    let white = 0;
+    for (let i = 0; i < caption.length; i += 4)
+      if (caption[i] > 225 && caption[i + 1] > 225 && caption[i + 2] > 225) white++;
+    return {
+      size: [canvas.width, canvas.height],
+      backgrounds: [rgb(4, 4), rgb(4, 204)],
+      photo: [rgb(50, 40), rgb(155, 40), rgb(50, 90), rgb(155, 90)],
+      white,
+    };
+  }, (await readFile(png)).toString('base64'));
+  expect(result.size).toEqual([320, 400]);
+  expect(result.backgrounds).toEqual([[16, 32, 48], [67, 101, 135]]);
+  expect(result.photo).toEqual([[21, 95, 179], [199, 74, 46], [30, 141, 82], [238, 188, 42]]);
+  expect(result.white).toBeGreaterThan(100);
+});

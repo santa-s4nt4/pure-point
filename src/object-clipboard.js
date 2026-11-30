@@ -113,21 +113,27 @@ export function objectClipboard({
     }
   }
   async function writeImage(copy, sequence) {
-    const png = image(copy);
-    if (!png) return;
+    const rendering = image(copy);
+    if (!rendering) return;
     const { token } = copy;
     if (nativeMac) {
-      const blob = await png;
-      const bytes = await blob.arrayBuffer();
-      if (sequence === copySequence)
-        await invoke('write_canvas_image', bytes, {
-          headers: { 'x-selection-token': token },
-        });
+      // WebKit commits the copy event's selection marker after this handler
+      // returns. Promise the native PNG before waiting for fonts or rendering.
+      const prepared = new Promise((resolve) => setTimeout(resolve, 0)).then(() =>
+        sequence === copySequence && invoke('promise_canvas_image', { token })
+      );
+      try {
+        const [owned, frame] = await Promise.all([prepared, rendering]);
+        if (owned) await invoke('write_canvas_image', { token, ...frame });
+      } catch (error) {
+        if (await prepared) await invoke('cancel_canvas_image', { token });
+        throw error;
+      }
       return;
     }
     // Start the write during the copy gesture. Promise-valued representations
     // let us finish rendering after the event, including large slide images.
-    const html = png.then(async (blob) => {
+    const html = rendering.then(async (blob) => {
       const src = await toData(blob);
       if (sequence !== copySequence) throw Error('Clipboard selection changed.');
       return new Blob([`<img data-pure-point-clipboard="${token}" src="${src}">`], {
@@ -135,7 +141,7 @@ export function objectClipboard({
       });
     });
     await navigator.clipboard.write([
-      new ClipboardItem({ 'image/png': png, 'text/html': html }),
+      new ClipboardItem({ 'image/png': rendering, 'text/html': html }),
     ]);
   }
   function selectionToken(data) {

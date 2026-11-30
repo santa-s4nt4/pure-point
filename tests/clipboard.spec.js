@@ -229,3 +229,77 @@ test('Copying a picture or slide puts its pixels on the clipboard and pastes edi
   await page.keyboard.press('ControlOrMeta+v');
   await expect(slides).toHaveCount(4);
 });
+
+test('Slide rasterization under the desktop CSP keeps text, master artwork and readable images when another preview is damaged', async ({
+  page,
+}) => {
+  const { readFile } = await import('node:fs/promises');
+  const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'));
+  const url = 'http://127.0.0.1:31987/native-picture';
+  await page.route(url, (route) => route.fulfill({
+    path: 'tests/fixtures/clipboard-colors.png',
+    headers: {
+      'Content-Type': 'image/png',
+      'Access-Control-Allow-Origin': '*',
+      'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    },
+  }));
+  await page.goto('/');
+  const result = await page.evaluate(async ({ url, csp }) => {
+    const { clipboardImage } = await import('/src/clipboard-image.js');
+    const { blankDeck, shape, textItem } = await import('/src/model.js');
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = csp;
+    document.head.append(policy);
+    const deck = blankDeck();
+    deck.w = 160;
+    deck.h = 100;
+    const slide = deck.slides[0];
+    slide.bg = '#E4ECF4';
+    slide.back = [shape('rect', 'Master artwork', 10, 8, 130, 36, { fill: '#116A75' })];
+    const broken = shape('image', 'Damaged preview', 4, 65, 10, 10, { asset: 'bad' });
+    const picture = shape('image', 'Photo', 80, 55, 60, 35, { asset: 'photo', flipH: true });
+    const fallback = shape('image', 'Picture with a raster fallback', 25, 60, 40, 20, {
+      asset: 'bad', fallbackAsset: 'photo',
+    });
+    slide.items = [
+      textItem('Bitmap', 15, 9, 110, 35, 24, { font: 'Arial', color: '#FA812E', bold: true }),
+      broken, fallback, picture,
+    ];
+    const media = { assets: {
+      bad: 'data:image/png;base64,AAAA',
+      photo: { token: 'native-picture', url },
+    } };
+    const image = await createImageBitmap(await clipboardImage({ slides: [slide], media }, deck));
+    const c = document.createElement('canvas');
+    c.width = image.width;
+    c.height = image.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    const rgba = (x, y) => [...ctx.getImageData(x, y, 1, 1).data];
+    const samples = [[4, 4], [270, 80], [15, 140], [60, 125], [180, 130], [260, 165]].map(([x, y]) => rgba(x, y));
+    const glyphs = ctx.getImageData(28, 18, 200, 64).data;
+    let ink = 0;
+    for (let i = 0; i < glyphs.length; i += 4) {
+      if (glyphs[i] > 225 && glyphs[i + 1] < 160 && glyphs[i + 2] < 95) ink++;
+    }
+    const failedPictures = [];
+    for (const asset of ['bad', 'missing']) {
+      try {
+        await clipboardImage({ items: [{ ...broken, asset }], media }, deck);
+      } catch (error) {
+        failedPictures.push(error.message);
+      }
+    }
+    return { samples, ink, failedPictures };
+  }, { url, csp: config.app.security.csp });
+  expect(result.samples).toEqual([
+    [228, 236, 244, 255], [17, 106, 117, 255], [228, 236, 244, 255],
+    [21, 95, 179, 255], [199, 74, 46, 255], [30, 141, 82, 255],
+  ]);
+  expect(result.ink).toBeGreaterThan(100);
+  expect(result.failedPictures).toHaveLength(2);
+  for (const reason of result.failedPictures) expect(reason).toMatch(/selected picture/i);
+});

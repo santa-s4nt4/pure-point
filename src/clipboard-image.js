@@ -1,15 +1,24 @@
 import { layerEntries, selectionBounds } from './layers.js';
 import { designUnit } from './model.js';
 import { pageNumbers } from './page-numbers.js';
-import { pdfFontStyles } from './platform.js';
+import { nativeMac, pdfFontStyles } from './platform.js';
+import { renderDocument } from './document.js';
 import { itemNode, scene } from './view.js';
 import sceneStyles from './style.css?inline';
 import mediaStyles from './media.css?inline';
 
+function bitmapSize(width, height) {
+  const pixelWidth = Math.max(1, Math.round(width));
+  // Independently rounding both axes at the area limit can exceed 16 MP.
+  const pixelHeight = Math.min(Math.max(1, Math.round(height)), Math.floor(16777216 / pixelWidth));
+  return { pixelWidth, pixelHeight };
+}
+
 function canvas(width, height) {
   const node = document.createElement('canvas');
-  node.width = Math.max(1, Math.round(width));
-  node.height = Math.max(1, Math.round(height));
+  const { pixelWidth, pixelHeight } = bitmapSize(width, height);
+  node.width = pixelWidth;
+  node.height = pixelHeight;
   return node;
 }
 
@@ -20,6 +29,7 @@ function renderScale(w, h, desired) {
 }
 
 async function embedImage(img) {
+  if (!img.dataset.printSrc) throw Error('The image source is missing.');
   const source = new Image();
   source.crossOrigin = 'anonymous';
   source.src = img.dataset.printSrc;
@@ -30,6 +40,9 @@ async function embedImage(img) {
     source.src = img.dataset.fallbackSrc;
     await source.decode();
   }
+  // The SVG owns a fresh HTML image. WebKit's asynchronous decoder can leave
+  // photos unpainted when drawing its first frame, even after the SVG decodes.
+  img.decoding = 'sync';
   if (source.src.startsWith('data:')) img.src = source.src;
   else {
     // The native media server permits cross-origin image drawing. Inline its
@@ -47,9 +60,22 @@ async function embedImage(img) {
 }
 
 async function rasterize(content, width, height, singlePicture) {
+  const slide = Boolean(content.querySelector('.scene'));
+  const images = [...content.querySelectorAll('.image-clip img, img[data-print-src]')];
   const [fonts, sources] = await Promise.all([
     content.querySelector('.item-text, .ppt-table') ? pdfFontStyles() : '',
-    Promise.all(Array.from(content.querySelectorAll('img[data-print-src]'), embedImage)),
+    Promise.all(images.map(async (img) => {
+      try {
+        return await embedImage(img);
+      } catch (cause) {
+        if (!slide)
+          throw Error('Could not copy the selected picture. Its image data is missing or unreadable.', { cause });
+        // Preserve the rest of a slide when an Office picture or movie poster
+        // has no decodable preview. The picture frame still paints its fill.
+        img.remove();
+        return null;
+      }
+    })),
   ]);
   let resolution = designUnit;
   if (singlePicture && sources.length === 1) {
@@ -102,6 +128,8 @@ export function clipboardImage(copy, deck) {
       paper.style.position = 'relative';
       content.append(paper);
     }
+    if (nativeMac)
+      return nativeImageDocument([...content.children], deck.w, deck.h, assets);
     return rasterize(content, deck.w, deck.h * copy.slides.length);
   }
   const entries = [...layerEntries(copy.items || []).values()];
@@ -117,5 +145,40 @@ export function clipboardImage(copy, deck) {
   }
   const [first] = copy.items;
   const single = copy.items.length === 1 && first.kind === 'image' && first;
+  if (nativeMac) {
+    content.dataset.requirePictures = '';
+    return nativeImageDocument([content], w, h, assets, single);
+  }
   return rasterize(content, w, h, single);
+}
+
+async function nativeImageDocument(pages, width, height, assets, picture) {
+  let resolution = designUnit;
+  if (picture) {
+    const source = pages[0].querySelector('img')?.dataset;
+    const visible = Array.from(document.images).find((img) =>
+      img.naturalWidth && [source?.printSrc, source?.fallbackSrc].includes(img.currentSrc)
+    );
+    if (visible) {
+      const [l, t, r, b] = picture.crop || [0, 0, 0, 0];
+      resolution = Math.max(
+        visible.naturalWidth * (1 - l - r) / picture.w,
+        visible.naturalHeight * (1 - t - b) / picture.h
+      );
+    }
+  }
+  const count = pages.length;
+  const scale = renderScale(width, height * count, resolution);
+  const css = `
+    ${sceneStyles}
+    ${mediaStyles}
+    ${pages.some((page) => page.querySelector('.item-text, .ppt-table')) ? await pdfFontStyles() : ''}
+    html,body,main{margin:0;padding:0;background:transparent}
+    main>section{position:relative;width:${width}px;height:${height}px;overflow:hidden}
+  `;
+  return {
+    html: renderDocument(pages.map((p) => '<section hidden>' + p.outerHTML + '</section>'), css, assets),
+    width, height, count,
+    ...bitmapSize(width * scale, height * count * scale),
+  };
 }

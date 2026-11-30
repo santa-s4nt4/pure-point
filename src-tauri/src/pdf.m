@@ -9,6 +9,7 @@
 @property(nonatomic,assign) CGContextRef output;
 @property(nonatomic) NSUInteger index, count, watchdog;
 @property(nonatomic) CGSize size;
+@property(nonatomic) BOOL transparent;
 @property(nonatomic,copy) void (^completion)(NSString *);
 @end
 
@@ -43,6 +44,7 @@
     WKWebViewConfiguration *config=[WKWebViewConfiguration new];
     config.websiteDataStore=[WKWebsiteDataStore nonPersistentDataStore];
     self.view=[[WKWebView alloc] initWithFrame:page configuration:config];
+    if (self.transparent) self.view.underPageBackgroundColor=NSColor.clearColor;
     self.view.navigationDelegate=self;
     [self watch];
     [self.view loadHTMLString:html baseURL:nil];
@@ -60,10 +62,14 @@
         "if(!pages[index]) throw Error('Missing PDF page');"
         "if(index){const old=pages[index-1];old.hidden=true;old.replaceChildren();}"
         "const page=pages[index];page.hidden=false;void page.offsetHeight;"
+        "let missing=false;"
         "for(const i of page.querySelectorAll('img[data-print-src]')) i.src=i.dataset.printSrc;"
         "await Promise.all([...page.querySelectorAll('img')].map(async i=>{"
-        "try{await i.decode()}catch{if(i.dataset.fallbackSrc){i.src=i.dataset.fallbackSrc;"
-        "await i.decode().catch(()=>{})}}}));"
+        "if(i.closest('[hidden]'))return;"
+        "try{await i.decode();return}catch{}"
+        "if(i.dataset.fallbackSrc){i.src=i.dataset.fallbackSrc;try{await i.decode();return}catch{}}"
+        "missing=true;i.remove();}));"
+        "if(missing && page.querySelector('[data-require-pictures]'))return false;"
         // Newly visible pages can introduce another Office font. WebKit's
         // fonts.ready may still be resolved from the previous page until paint.
         "const fonts=new Map();const walker=document.createTreeWalker(page,NodeFilter.SHOW_TEXT);"
@@ -74,10 +80,11 @@
         "await document.fonts.ready;void page.offsetHeight;return true;";
     [self.view callAsyncJavaScript:script arguments:@{@"index":@(self.index)} inFrame:nil
         inContentWorld:WKContentWorld.defaultClientWorld completionHandler:^(id __unused value, NSError *error){
-        (void)value;
         if (!self.completion) return;
         if (error) { [self finish:error.localizedDescription]; return; }
+        if (![value boolValue]) { [self finish:@"The selected picture could not be decoded."]; return; }
         WKPDFConfiguration *cfg=[WKPDFConfiguration new];
+        if (@available(macOS 14.0,*)) cfg.allowTransparentBackground=self.transparent;
         cfg.rect=(CGRect){.origin=CGPointZero,.size=self.size};
         [self.view createPDFWithConfiguration:cfg completionHandler:^(NSData *data, NSError *failure){
             if (!self.completion) return;
@@ -107,7 +114,7 @@
 
 // Called only by Rust's blocking worker. Ownership of inputs stays with Rust
 // until the main-thread renderer completes; the error is copied into its buffer.
-int pp_render_pdf(const char *html, const char *path, double width, double height, size_t count, char *error, size_t capacity) {
+int pp_render_pdf(const char *html, const char *path, double width, double height, size_t count, bool transparent, char *error, size_t capacity) {
     @autoreleasepool {
         if (NSThread.isMainThread) { snprintf(error,capacity,"The PDF renderer requires a worker thread."); return 0; }
         NSString *markup=[NSString stringWithUTF8String:html];
@@ -117,7 +124,7 @@ int pp_render_pdf(const char *html, const char *path, double width, double heigh
         __block NSString *result=nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             job=[PPDeckPDF new];
-            job.size=CGSizeMake(width,height); job.count=count;
+            job.size=CGSizeMake(width,height); job.count=count; job.transparent=transparent;
             job.completion=^(NSString *reason) {
                 result=[reason copy]; job=nil; dispatch_semaphore_signal(wait);
             };

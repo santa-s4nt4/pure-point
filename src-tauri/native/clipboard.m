@@ -6,20 +6,125 @@
 
 static NSPasteboardType const selectionType = @"studio.puretools.pure-point.selection";
 
-bool pp_write_canvas_image(const char *token, const uint8_t *bytes, size_t length) {
+// AppKit asks the provider for PNG when an external app pastes immediately.
+// While WebKit lays out the document, the private type already serves internal paste.
+@interface PPClipboardImage : NSObject <NSPasteboardItemDataProvider>
+@property(nonatomic,copy) NSString *token;
+@property(atomic,strong) NSData *png;
+@property(atomic) BOOL complete;
+@end
+static PPClipboardImage *currentImage;
+
+@implementation PPClipboardImage
+- (void)pasteboard:(NSPasteboard *)board item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type {
+    if (![type isEqual:NSPasteboardTypePNG]) return;
+    // A pasteboard callback may run on the UI thread. Keep its run loop
+    // servicing the offscreen WebKit renderer until the image is available.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:65];
+    while (!self.complete && deadline.timeIntervalSinceNow > 0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    if (self.png) [item setData:self.png forType:type];
+}
+- (void)pasteboardFinishedWithDataProvider:(NSPasteboard *)board {
+    @synchronized (PPClipboardImage.class) {
+        if (currentImage == self) currentImage = nil;
+    }
+    self.complete = YES;
+}
+@end
+
+bool pp_promise_canvas_image(const char *token) {
     @autoreleasepool {
-        NSPasteboard *board = NSPasteboard.generalPasteboard;
-        NSInteger change = board.changeCount;
         NSString *key = [NSString stringWithUTF8String:token];
-        NSString *marker = [NSString stringWithFormat:@"data-pure-point-clipboard=\"%@\"", key];
-        // Another document or app may have copied something while we rendered.
-        if (![[board stringForType:NSPasteboardTypeHTML] containsString:marker]) return true;
-        NSPasteboardItem *item = [NSPasteboardItem new];
-        if (![item setData:[NSData dataWithBytes:bytes length:length] forType:NSPasteboardTypePNG] ||
-            ![item setString:key forType:selectionType]) return false;
-        if (board.changeCount != change) return true;
-        [board clearContents];
-        return [board writeObjects:@[item]];
+        __block BOOL owned = NO;
+        void (^begin)(void) = ^{
+            NSPasteboard *board = NSPasteboard.generalPasteboard;
+            NSInteger change = board.changeCount;
+            NSString *marker = [NSString stringWithFormat:@"data-pure-point-clipboard=\"%@\"", key];
+            if (![[board stringForType:NSPasteboardTypeHTML] containsString:marker]) return;
+            PPClipboardImage *image = [PPClipboardImage new];
+            image.token = key;
+            NSPasteboardItem *item = [NSPasteboardItem new];
+            if (![item setDataProvider:image forTypes:@[NSPasteboardTypePNG]] ||
+                ![item setString:key forType:selectionType] || board.changeCount != change) return;
+            [board clearContents];
+            if (![board writeObjects:@[item]]) return;
+            @synchronized (PPClipboardImage.class) {
+                currentImage.complete = YES;
+                currentImage = image;
+            }
+            owned = YES;
+        };
+        if (NSThread.isMainThread) begin(); else dispatch_sync(dispatch_get_main_queue(), begin);
+        return owned;
+    }
+}
+
+static void completeImage(NSString *key, NSData *png) {
+    PPClipboardImage *image;
+    @synchronized (PPClipboardImage.class) {
+        image = currentImage;
+        if (![image.token isEqualToString:key]) return;
+        image.png = png;
+        image.complete = YES;
+    }
+    if (!png) return;
+    // Materialize the representation even if nobody has pasted yet, so the
+    // system keeps the finished PNG after the source application quits.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        if ([[board stringForType:selectionType] isEqualToString:key])
+            [board setData:png forType:NSPasteboardTypePNG];
+    });
+}
+
+void pp_cancel_canvas_image(const char *token) {
+    @autoreleasepool { completeImage([NSString stringWithUTF8String:token], nil); }
+}
+
+// Rasterize each WebKit PDF page into the selected slides' vertical strip.
+// Core Graphics draws text and vectors at the final resolution.
+bool pp_copy_rendered_pdf(const char *token, const char *path, size_t width, size_t height) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL((__bridge CFURLRef)url);
+        size_t count = doc ? CGPDFDocumentGetNumberOfPages(doc) : 0;
+        CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx = count ? CGBitmapContextCreate(NULL, width, height, 8, 0, space,
+            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
+        CGColorSpaceRelease(space);
+        if (!ctx) { if (doc) CGPDFDocumentRelease(doc); return false; }
+        CGFloat row = (CGFloat)height / count;
+        for (size_t i = 0; i < count; i++) {
+            CGPDFPageRef page = CGPDFDocumentGetPage(doc, i + 1);
+            CGRect rect = CGRectMake(0, height - (i + 1) * row, width, row);
+            CGContextSaveGState(ctx);
+            CGContextClipToRect(ctx, rect);
+            // CGPDFPageGetDrawingTransform only scales pages down. A clipboard
+            // image also needs to enlarge points into the requested pixel size.
+            CGRect box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+            CGContextTranslateCTM(ctx, CGRectGetMinX(rect), CGRectGetMinY(rect));
+            CGContextScaleCTM(ctx, rect.size.width / box.size.width, rect.size.height / box.size.height);
+            CGContextTranslateCTM(ctx, -CGRectGetMinX(box), -CGRectGetMinY(box));
+            CGContextDrawPDFPage(ctx, page);
+            CGContextRestoreGState(ctx);
+        }
+        CGPDFDocumentRelease(doc);
+        CGImageRef frame = CGBitmapContextCreateImage(ctx);
+        CGContextRelease(ctx);
+        if (!frame) return false;
+        NSMutableData *png = [NSMutableData data];
+        CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+            (__bridge CFMutableDataRef)png, (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+        bool success = false;
+        if (dst) {
+            CGImageDestinationAddImage(dst, frame, NULL);
+            success = CGImageDestinationFinalize(dst);
+            CFRelease(dst);
+        }
+        CGImageRelease(frame);
+        if (success) completeImage([NSString stringWithUTF8String:token], png);
+        return success;
     }
 }
 
