@@ -3,16 +3,16 @@ import { test, expect } from '@playwright/test';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { readFile } from 'node:fs/promises';
 
-async function openRichText(page) {
+async function openRichText(page, customParagraphs = null) {
   await page.goto('/');
-  const parts = await page.evaluate(async () => {
+  const parts = await page.evaluate(async (customParagraphs) => {
     const { blankDeck, textItem } = await import('/src/model.js');
     const { exportDeck } = await import('/src/export.js');
     const deck = blankDeck(),
       path = 'ppt/slides/slide1.xml';
     deck.slides[0].items.push(textItem('original', 50, 40, 430, 150, 32));
     const { xml } = exportDeck(deck);
-    const paragraphs = [
+    const paragraphs = customParagraphs || [
       '<a:p><a:pPr algn="ctr"><a:defRPr sz="3200"/></a:pPr><a:r><a:rPr sz="1200"/><a:t>Light</a:t></a:r><a:r><a:rPr sz="900" b="1"/><a:t>Small</a:t></a:r></a:p>',
       '<a:p><a:endParaRPr sz="1100" u="sng"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:highlight><a:srgbClr val="263880"/></a:highlight></a:endParaRPr></a:p>',
       '<a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="1000"/><a:t>Final</a:t></a:r></a:p>',
@@ -24,7 +24,7 @@ async function openRichText(page) {
         '</p:txBody>'
     );
     return xml;
-  });
+  }, customParagraphs);
   const bytes = zipSync(
     Object.fromEntries(
       Object.entries(parts).map(([name, contents]) => [name, strToU8(contents)])
@@ -37,7 +37,7 @@ async function openRichText(page) {
     buffer: Buffer.from(bytes),
   });
   const frame = page.locator('.artboard .item[data-id]').first();
-  await expect(frame).toContainText('LightSmall');
+  await expect(frame).toBeVisible();
   return page;
 }
 
@@ -185,4 +185,77 @@ test('Edits at different positions keep the original PowerPoint run boundaries a
     ['LiAght', '1200'],
     ['SmBall', '900'],
   ]);
+});
+
+test('Deleting a PowerPoint soft break collapses its line immediately and keeps joined runs on commit', async ({
+  page,
+}) => {
+  page = await openRichText(page, [
+    '<a:p><a:pPr algn="ctr"><a:defRPr sz="1800"/></a:pPr><a:r><a:t>First</a:t></a:r><a:br/><a:r><a:t>Second</a:t></a:r></a:p>',
+    '<a:p><a:pPr algn="r"/><a:r><a:rPr sz="1200" b="1"/><a:t>Third</a:t></a:r></a:p>',
+  ]);
+  const frame = page.locator('.artboard .item[data-id]');
+  const first = frame.locator('[data-paragraph="0"]');
+  const secondRun = first.locator('span').filter({ hasText: /^Second$/ });
+  const third = frame.locator('span').filter({ hasText: /^Third$/ });
+  const height = (await first.boundingBox()).height;
+  const placeAt = (run, end) => run.evaluate((span, end) => {
+    const node = span.firstChild;
+    getSelection().collapse(node, end ? node.length : 0);
+  }, end);
+  await secondRun.dblclick();
+  await placeAt(secondRun, false);
+  await page.keyboard.press('Backspace');
+  expect((await first.boundingBox()).height).toBeCloseTo(height / 2, 1);
+  await page.keyboard.press('ControlOrMeta+z');
+  expect((await first.boundingBox()).height).toBeCloseTo(height, 1);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  expect((await first.boundingBox()).height).toBeCloseTo(height / 2, 1);
+  await placeAt(secondRun, true);
+  await page.keyboard.press('Delete');
+  await expect(frame.locator('[data-paragraph]')).toHaveCount(1);
+  await expect(first).toHaveText('FirstSecondThird');
+  const live = await third.boundingBox();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(third).toHaveCSS('font-weight', '700');
+  expect(await third.boundingBox()).toEqual(live);
+  // A caret stop after Shift+Enter must not add a second soft break on save.
+  await third.dblclick();
+  await placeAt(third, true);
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('ControlOrMeta+Enter');
+  expect(await first.textContent()).toBe('FirstSecondThird\n');
+});
+
+test('Point-text typing and deletion preserve the selected horizontal anchor until and after blur', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const board = page.locator('.artboard');
+  const editor = page.getByRole('textbox', { name: 'Slide text' });
+  const frame = board.locator('.item[data-id]');
+  await board.dblclick({ position: { x: 180, y: 160 } });
+  await page.keyboard.insertText('編集');
+  await editor.press('ControlOrMeta+Enter');
+  for (const [align, fraction] of [['left', 0], ['center', 0.5], ['right', 1]]) {
+    await frame.click();
+    await page.locator('[data-action="align' + align + '"]').click();
+    const anchor = async () => {
+      const rect = await frame.boundingBox();
+      return rect.x + rect.width * fraction;
+    };
+    const start = await anchor();
+    await frame.dblclick();
+    await editor.evaluate((node) => {
+      const text = node.firstElementChild.firstChild;
+      getSelection().collapse(text, text.length);
+    });
+    await page.keyboard.insertText(' ABCDE');
+    expect(Math.abs(await anchor() - start)).toBeLessThan(0.1);
+    await editor.press('Backspace');
+    expect(Math.abs(await anchor() - start)).toBeLessThan(0.1);
+    const live = await frame.boundingBox();
+    await board.click({ position: { x: 20, y: 20 } });
+    expect(await frame.boundingBox()).toEqual(live);
+  }
 });

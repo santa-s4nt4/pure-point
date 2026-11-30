@@ -2,11 +2,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { uid } from './model.js';
 import { esc } from './xml.js';
 import { releaseClipboardMedia } from './clipboard-media.js';
-import { native, nativeMac, shortcutLabel, readCanvasClipboard } from './platform.js';
+import {
+  native, nativeMac, shortcutLabel, readCanvasClipboard, toData,
+} from './platform.js';
 
 // Native Edit > Copy/Paste and the macOS keyboard shortcuts send DOM clipboard
-// events to the webview. Keep media in its original store; only the selection
-// token and a human-readable text representation go on the system pasteboard.
+// events to the webview. Keep editable selections in their original store.
 const mime = 'application/x-pure-point-clipboard';
 const isImage = (type) => /^image\/(png|jpeg|gif|webp)$/i.test(type);
 
@@ -38,11 +39,13 @@ export function objectClipboard({
   available,
   destination,
   capture,
+  image,
   insert,
   insertExternal,
   onError,
 }) {
   let clip;
+  let copySequence = 0;
   const broker =
     !native && typeof SharedWorker !== 'undefined'
       ? new SharedWorker(new URL('./clipboard-worker.js', import.meta.url)).port
@@ -81,6 +84,7 @@ export function objectClipboard({
     });
   }
   function copy(event) {
+    const sequence = ++copySequence;
     // Chromium can target a previously edited textarea after its selection
     // loses focus. Route clipboard commands using the current focus owner.
     if (!available(document.activeElement) || !event.clipboardData) return;
@@ -100,10 +104,39 @@ export function objectClipboard({
       releaseClipboardMedia(clip?.media).catch(onError);
       clip = { ...next, token };
       publish(clip).catch(onError);
+      writeImage(clip, sequence).catch((error) => {
+        if (sequence === copySequence) onError(error);
+      });
     } catch (error) {
       releaseClipboardMedia(next?.media).catch(onError);
       onError(error);
     }
+  }
+  async function writeImage(copy, sequence) {
+    const png = image(copy);
+    if (!png) return;
+    const { token } = copy;
+    if (nativeMac) {
+      const blob = await png;
+      const bytes = await blob.arrayBuffer();
+      if (sequence === copySequence)
+        await invoke('write_canvas_image', bytes, {
+          headers: { 'x-selection-token': token },
+        });
+      return;
+    }
+    // Start the write during the copy gesture. Promise-valued representations
+    // let us finish rendering after the event, including large slide images.
+    const html = png.then(async (blob) => {
+      const src = await toData(blob);
+      if (sequence !== copySequence) throw Error('Clipboard selection changed.');
+      return new Blob([`<img data-pure-point-clipboard="${token}" src="${src}">`], {
+        type: 'text/html',
+      });
+    });
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'image/png': png, 'text/html': html }),
+    ]);
   }
   function selectionToken(data) {
     return (
@@ -158,12 +191,13 @@ export function objectClipboard({
       selectionToken(transfer) ||
       transfer.images.length > 0 ||
       (transfer.text && !hasFiles && !fileUrls);
-    // Finder can advertise a file selection with only a thumbnail visible to WebKit.
+    // WebKit hides our native selection type for pictures. Finder can also
+    // advertise a file selection with only a thumbnail visible to WebKit.
     const readNative =
       nativeMac &&
       event.isTrusted &&
       !selectionToken(transfer) &&
-      (!hasContent || fileUrls || transfer.images.length < files.length);
+      (!hasContent || fileUrls || hasFiles);
     if (!readNative && !hasContent) return;
     event.preventDefault();
     const slide = destination();

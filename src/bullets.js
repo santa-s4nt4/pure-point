@@ -32,6 +32,16 @@ export function editableParagraphs(root, object) {
       inline = false,
       blocks = false;
     function flush() {
+      // Both WebKit and Chromium leave a final BR or literal newline as a
+      // native caret stop. It occupies no extra line in preformatted HTML.
+      if (value.endsWith('\n')) {
+        value = value.slice(0, -1);
+        if (fragments.length) {
+          const last = fragments.at(-1);
+          last.text = last.text.slice(0, -1);
+          if (!last.text) fragments.pop();
+        }
+      }
       rows.push({
         text: value.replace(/\u00a0/g, ' '),
         source,
@@ -45,14 +55,11 @@ export function editableParagraphs(root, object) {
     }
     function append(n, text) {
       value += text;
-      // A native edit inside a styled span keeps its original run identity,
-      // including when Japanese and Latin glyphs are rendered separately.
       if (object.paragraphs && text) {
-        const marker = n.parentElement?.closest('[data-run-index]');
-        fragments.push({
-          run: marker ? Number(marker.dataset.runIndex) : -1,
-          text,
-        });
+        const anchor = n.parentElement?.closest('[data-run-paragraph]');
+        const style = anchor &&
+          object.paragraphs[anchor.dataset.runParagraph]?.runs[anchor.dataset.runIndex];
+        fragments.push({ style, text: text.replace(/\u00a0/g, ' ') });
       }
       inline = true;
     }
@@ -63,8 +70,7 @@ export function editableParagraphs(root, object) {
       }
       if (n.nodeType !== Node.ELEMENT_NODE) return;
       if (n.tagName === 'BR') {
-        // A final <br> is the native caret stop for an empty paragraph.
-        append(n, n.nextSibling ? '\n' : '');
+        append(n, '\n');
         return;
       }
       for (const c of n.childNodes) inlineNode(c);
@@ -79,30 +85,52 @@ export function editableParagraphs(root, object) {
     if (inline || (!blocks && !['UL', 'OL'].includes(parent.tagName))) flush();
   }
   scan(root, undefined, null);
+  const {
+    font, size, bold, italic, underline, strike, color, letterSpacing, eastAsianFont,
+  } = object;
+  const standard = {
+    font, size, bold, italic, underline, strike, color, letterSpacing, eastAsianFont,
+  };
   return rows.map(({ text, source, list, line, fragments }, i) => {
     const index = source ?? Math.min(i, (object.paragraphs?.length || 1) - 1);
     const prior = object.paragraphs?.[index];
+    const base = prior?.base || standard;
     const bullet = list ? list.dataset.bullet || '•' : '';
     const points = (key, defaultValue) =>
       list?.dataset[key] !== undefined
         ? Number(list.dataset[key])
         : defaultValue;
-    let runTexts;
+    let runs;
+    const first = fragments.find((fragment) => fragment.style)?.style;
     if (
       prior &&
-      fragments.length &&
-      fragments.every(
-        ({ run }, j) => prior.runs[run] && (!j || fragments[j - 1].run <= run)
-      )
+      text === prior.runs.map((run) => run.text).join('') &&
+      fragments.every((f) => !f.style || prior.runs.includes(f.style))
     ) {
-      runTexts = prior.runs.map(() => '');
-      for (const { run, text } of fragments)
-        runTexts[run] += text.replace(/\u00a0/g, ' ');
-    }
+      runs = prior.runs;
+    } else if (first) {
+      // Browser edits can split runs and move them between paragraphs. Carry
+      // the surviving characters' actual style and Office source references.
+      let previous;
+      runs = [];
+      for (const fragment of fragments) {
+        const style = fragment.style || previous || first;
+        if (style === previous) runs.at(-1).text += fragment.text;
+        else runs.push({ ...style, text: fragment.text });
+        previous = style;
+      }
+    } else if (prior?.runs.length) {
+      const values = replaceRunText(prior.runs.map((r) => r.text), text);
+      runs = prior.runs.map((r, i) => ({ ...r, text: values[i] }));
+    } else runs = [{ ...base, text }];
     return {
+      align: object.align,
+      lineHeight: object.lineHeight,
+      ...prior,
+      base,
+      runs,
       text,
-      runTexts,
-      index,
+      line,
       bullet,
       level: Number(line.dataset.level ?? prior?.level ?? 0),
       margin:
@@ -123,56 +151,7 @@ export function editableParagraphs(root, object) {
 }
 export function applyParagraphs(object, rows) {
   if (object.paragraphs || rows.some((p) => p.bullet || p.level || p.margin)) {
-    const originals = object.paragraphs || [];
-    const {
-      font,
-      size,
-      bold,
-      italic,
-      underline,
-      strike,
-      color,
-      letterSpacing,
-      eastAsianFont,
-    } = object;
-    const standard = {
-      font,
-      size,
-      bold,
-      italic,
-      underline,
-      strike,
-      color,
-      letterSpacing,
-      eastAsianFont,
-    };
-    object.paragraphs = rows.map(
-      ({ text, runTexts, index, bullet, level, margin, indent }) => {
-        const prior = originals[index];
-        const base = prior?.base || standard;
-        const previous = prior?.runs || [];
-        const values =
-          runTexts ||
-          replaceRunText(
-            previous.map((r) => r.text),
-            text
-          );
-        const runs = previous.length
-          ? previous.map((r, i) => ({ ...r, text: values[i] }))
-          : [{ ...base, text }];
-        return {
-          align: object.align,
-          lineHeight: object.lineHeight,
-          ...prior,
-          base,
-          runs,
-          bullet,
-          level,
-          margin,
-          indent,
-        };
-      }
-    );
+    object.paragraphs = rows.map(({ text, line, ...paragraph }) => paragraph);
   }
   object.text = rows.map((p) => p.text).join('\n');
 }

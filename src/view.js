@@ -207,6 +207,44 @@ function typeStyle(n, o, substitute) {
     letterSpacing: (o.letterSpacing || 0) + 'px',
   });
 }
+export function styleParagraph(line, p, o, index, count) {
+  const { strut, offset, minHeight } = paragraphMetrics(p);
+  const style = strut || p.base;
+  const eastAsian = startsEastAsian(strut?.text, style);
+  const family = eastAsian
+    ? style.eastAsianFont || style.font
+    : style.font;
+  typeStyle(
+    line,
+    {
+      ...style,
+      font: family,
+      fallbackFont: eastAsian
+        ? style.eastAsianFallback || style.fallbackFont
+        : style.fallbackFont,
+    },
+    japaneseSubstitute(style, eastAsian)
+  );
+  line.style.setProperty('--line-offset', offset + 'px');
+  // WebKit rounds each intrinsic text line down to a whole logical
+  // pixel. Preserve the fractional paragraph advance across a slide.
+  // A minimum leaves additional soft-wrapped lines free to expand.
+  line.style.setProperty('--minimum-line', minHeight + 'px');
+  const last = index === count - 1;
+  const before = index === 0 && !o.spaceAtEdges ? 0 : p.before || 0;
+  const after = last && !o.spaceAtEdges ? 0 : p.after || 0;
+  Object.assign(line.style, {
+    textAlign: p.align,
+    marginTop: before + 'px',
+    marginBottom: after - (last ? offset : 0) + 'px',
+    paddingRight: (p.marginRight || 0) + 'px',
+    ...(!p.bullet && {
+      paddingLeft: (p.margin || 0) + 'px',
+      textIndent: (p.indent || 0) + 'px',
+    }),
+    lineHeight: lineBox(p.lineHeight),
+  });
+}
 export function itemNode(o, assets, interactive = false, deferImages = false) {
   const n = el('div', 'item');
   if (interactive) n.dataset.id = o.id;
@@ -291,42 +329,7 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
       for (const [index, p] of o.paragraphs.entries()) {
         const line = el(p.bullet ? 'li' : 'div');
         line.dataset.paragraph = index;
-        const { strut, offset, minHeight } = paragraphMetrics(p);
-        const style = strut || p.base;
-        const eastAsian = startsEastAsian(strut?.text, style);
-        const family = eastAsian
-          ? style.eastAsianFont || style.font
-          : style.font;
-        typeStyle(
-          line,
-          {
-            ...style,
-            font: family,
-            fallbackFont: eastAsian
-              ? style.eastAsianFallback || style.fallbackFont
-              : style.fallbackFont,
-          },
-          japaneseSubstitute(style, eastAsian)
-        );
-        line.style.setProperty('--line-offset', offset + 'px');
-        // WebKit rounds each intrinsic text line down to a whole logical
-        // pixel. Preserve the fractional paragraph advance across a slide.
-        // A minimum leaves additional soft-wrapped lines free to expand.
-        line.style.setProperty('--minimum-line', minHeight + 'px');
-        const last = index === o.paragraphs.length - 1;
-        const before = index === 0 && !o.spaceAtEdges ? 0 : p.before || 0;
-        const after = last && !o.spaceAtEdges ? 0 : p.after || 0;
-        Object.assign(line.style, {
-          textAlign: p.align,
-          marginTop: before + 'px',
-          marginBottom: after - (last ? offset : 0) + 'px',
-          paddingRight: (p.marginRight || 0) + 'px',
-          ...(!p.bullet && {
-            paddingLeft: (p.margin || 0) + 'px',
-            textIndent: (p.indent || 0) + 'px',
-          }),
-          lineHeight: lineBox(p.lineHeight),
-        });
+        styleParagraph(line, p, o, index, o.paragraphs.length);
         p.runs.forEach((run, i) =>
           appendTextRun(
             line,
@@ -351,6 +354,9 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
             line.append(span);
           } else line.append(stop);
         }
+        // The final newline in preformatted HTML does not draw a line box.
+        // A caret stop lets an authored trailing soft break keep its last row.
+        if (line.textContent.endsWith('\n')) line.append(el('br'));
         if (p.bullet) {
           const list = bulletList(p, o.size);
           list.append(line);
@@ -358,12 +364,15 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
         } else text.append(line);
       }
     } else {
-      const body = el('div');
       decorateRun(text, o);
-      body.textContent = o.text;
-      body.style.minHeight =
-        o.text.split('\n').length * lineAdvance(o.lineHeight, o.size) + 'px';
-      text.append(body);
+      for (const [index, value] of o.text.split('\n').entries()) {
+        const line = el('div');
+        // Keep the paragraph as a native editing boundary on Select All/Delete.
+        line.dataset.paragraph = index;
+        if (value) line.textContent = value;
+        else line.append(el('br'));
+        text.append(line);
+      }
     }
     if (text.dataset.prompt) {
       const label =

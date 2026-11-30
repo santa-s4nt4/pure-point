@@ -349,7 +349,7 @@ function readShape(n, ctx, index, layer, master) {
       ctx.master,
       title ? 'titleStyle' : desc(n, 'ph') ? 'bodyStyle' : 'otherStyle'
     );
-    obj.paragraphs = children(body, 'p').map((p) => {
+    obj.paragraphs = children(body, 'p').map((p, sourceParagraph) => {
       const pp = child(p, 'pPr'),
         level = 'lvl' + (1 + Number(attr(pp, 'lvl', 0))) + 'pPr';
       const lists = [
@@ -380,7 +380,9 @@ function readShape(n, ctx, index, layer, master) {
       );
       const runs = children(p)
         .filter((r) => ['r', 'br', 'fld'].includes(r.localName))
-        .map((r) => ({
+        .map((r, sourceRun) => ({
+          sourceParagraph,
+          sourceRun,
           text: r.localName === 'br' ? '\n' : child(r, 't')?.textContent || '',
           ...textStyle(child(r, 'rPr'), base, ctx.theme),
         }));
@@ -409,6 +411,7 @@ function readShape(n, ctx, index, layer, master) {
           ? percent(attr(child(ls, 'spcPct'), 'val'))
           : undefined;
       return {
+        sourceParagraph,
         runs,
         align: first(...format.map(alignment)) || 'left',
         // In an empty Office paragraph the paragraph mark supplies the glyph

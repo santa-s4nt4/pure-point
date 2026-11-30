@@ -2,6 +2,26 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <string.h>
+#include <stdbool.h>
+
+static NSPasteboardType const selectionType = @"studio.puretools.pure-point.selection";
+
+bool pp_write_canvas_image(const char *token, const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        NSInteger change = board.changeCount;
+        NSString *key = [NSString stringWithUTF8String:token];
+        NSString *marker = [NSString stringWithFormat:@"data-pure-point-clipboard=\"%@\"", key];
+        // Another document or app may have copied something while we rendered.
+        if (![[board stringForType:NSPasteboardTypeHTML] containsString:marker]) return true;
+        NSPasteboardItem *item = [NSPasteboardItem new];
+        if (![item setData:[NSData dataWithBytes:bytes length:length] forType:NSPasteboardTypePNG] ||
+            ![item setString:key forType:selectionType]) return false;
+        if (board.changeCount != change) return true;
+        [board clearContents];
+        return [board writeObjects:@[item]];
+    }
+}
 
 static NSData *firstFramePNG(CGImageSourceRef source) {
     NSDictionary *properties = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
@@ -63,7 +83,11 @@ static NSDictionary *fileImage(NSURL *url) {
     return imageAsset(data, url.lastPathComponent);
 }
 
-static NSDictionary *readPasteboard(NSPasteboard *board) {
+static NSDictionary *readPasteboard(NSPasteboard *board, NSString *stored) {
+    NSString *token = [board stringForType:selectionType];
+    // The broker already has the editable data. After an app restart it has
+    // no matching selection and the PNG remains available for ordinary paste.
+    if (stored && [token isEqualToString:stored]) return @{@"token": token, @"images": @[]};
     NSMutableArray *images = [NSMutableArray array];
     // Finder also publishes display names and sometimes icon previews. Treat a
     // file selection as files even when none of them are supported images.
@@ -100,16 +124,17 @@ static NSDictionary *readPasteboard(NSPasteboard *board) {
         }
     }
     NSMutableDictionary *result = [@{@"images": images} mutableCopy];
+    result[@"token"] = token;
     result[@"html"] = [board stringForType:NSPasteboardTypeHTML];
     result[@"text"] = [board stringForType:NSPasteboardTypeString];
     return result;
 }
 
-char *pp_read_canvas_clipboard(void) {
+char *pp_read_canvas_clipboard(const char *stored) {
     @autoreleasepool {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
         NSInteger change = board.changeCount;
-        NSDictionary *payload = readPasteboard(board);
+        NSDictionary *payload = readPasteboard(board, stored ? [NSString stringWithUTF8String:stored] : nil);
         if (board.changeCount != change) return NULL;
         NSData *json = [NSJSONSerialization dataWithJSONObject:payload
                                                       options:NSJSONWritingWithoutEscapingSlashes error:nil];

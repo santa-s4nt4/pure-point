@@ -1,4 +1,22 @@
+import { shapeTransform } from './layers.js';
+
 export const defaultTextSize = 16;
+
+// Resizing point text holds its aligned edge (or center) still, including in
+// the local coordinate system of a rotated or reflected text box.
+export function textFrameBounds(object, width, height) {
+  const w = Math.max(2, width), h = Math.max(1, height);
+  const dx = object.w - w, dy = object.h - h;
+  const horizontal = { center: 0.5, right: 1 }[object.align] || 0;
+  const vertical = { middle: 0.5, bottom: 1 }[object.valign] || 0;
+  const m = shapeTransform(object);
+  const x = (horizontal - 0.5) * dx, y = (vertical - 0.5) * dy;
+  return {
+    x: object.x + dx / 2 + m.a * x + m.c * y,
+    y: object.y + dy / 2 + m.b * x + m.d * y,
+    w, h,
+  };
+}
 
 // PowerPoint advances a single-spaced line by approximately 1.2 em. Store
 // percentages as native multiples and keep exact point leading as CSS pixels

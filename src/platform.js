@@ -33,7 +33,7 @@ export async function readCanvasClipboard() {
     const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
     return new File([bytes], name, { type: mime });
   });
-  return { html: data.html, text: data.text, images };
+  return { token: data.token, html: data.html, text: data.text, images };
 }
 export async function nativeEvents(callback) {
   if (native)

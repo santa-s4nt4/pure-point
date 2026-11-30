@@ -1,4 +1,5 @@
-import { measureTextElement } from './text.js';
+import { measureTextElement, textFrameBounds } from './text.js';
+import { styleParagraph } from './view.js';
 import { editableParagraphs, applyParagraphs, convertDash } from './bullets.js';
 // Keep native selection and IME on the glyphs in the slide.
 function linesOf(input) {
@@ -129,15 +130,16 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
     deferBlur = false,
     touched = false,
     bookmark;
-  if (!object.paragraphs && object.text.includes('\n')) {
-    input.replaceChildren(
-      ...object.text.split('\n').map((value) => {
-        const p = document.createElement('div');
-        if (value) p.textContent = value;
-        else p.append(document.createElement('br'));
-        return p;
-      })
-    );
+  // Engines discard generic spans' data attributes when moving text across
+  // paragraphs. Inert inline anchors survive their native join/split commands
+  // and retain the source run, including PowerPoint hyperlink references.
+  for (const run of input.querySelectorAll('[data-run-index]')) {
+    const anchor = document.createElement('a');
+    anchor.dataset.runParagraph =
+      run.closest('[data-paragraph]').dataset.paragraph;
+    anchor.dataset.runIndex = run.dataset.runIndex;
+    run.before(anchor);
+    anchor.append(run);
   }
   if (!input.firstChild) input.append(document.createElement('div'));
   if (input.firstElementChild && !input.firstElementChild.childNodes.length)
@@ -151,11 +153,23 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
     object.source != null && initial ? object.w - initial.w : 0;
   const extraHeight =
     object.source != null && initial ? object.h - initial.h : 0;
+  let bounds = { x: object.x, y: object.y, w: object.w, h: object.h };
+  let rows;
   function adjust() {
-    if (!initial || !touched) return;
+    rows = editableParagraphs(input, object);
+    rows.forEach((row, i) => {
+      if (row.line !== input)
+        styleParagraph(row.line, row, object, i, rows.length);
+    });
+    if (!initial) return;
     const size = intrinsicSize();
-    item.style.width = Math.max(2, size.w + extraWidth) + 'px';
-    item.style.height = Math.max(1, size.h + extraHeight) + 'px';
+    bounds = textFrameBounds(object, size.w + extraWidth, size.h + extraHeight);
+    Object.assign(item.style, {
+      left: bounds.x + 'px',
+      top: bounds.y + 'px',
+      width: bounds.w + 'px',
+      height: bounds.h + 'px',
+    });
   }
   function indentSelection(direction) {
     const sel = document.getSelection();
@@ -195,7 +209,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
     }
     if (touched) {
       adjust();
-      onInput();
+      onInput(bounds);
     }
     sel.setBaseAndExtent(
       ...restorePosition(lines, mark[0]),
@@ -271,7 +285,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
       composing = false;
       adjust();
       paintCaret();
-      onInput();
+      onInput(bounds);
       if (deferBlur) {
         deferBlur = false;
         queueMicrotask(() => {
@@ -287,7 +301,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
       touched = true;
       adjust();
       paintCaret();
-      onInput();
+      onInput(bounds);
     },
     options
   );
@@ -378,20 +392,16 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
   return {
     o: object,
     input,
-    read: () =>
-      touched
-        ? editableParagraphs(input, object)
-            .map((p) => p.text)
-            .join('\n')
-        : object.text,
+    read: () => touched ? rows.map((p) => p.text).join('\n') : object.text,
     changed() {
       if (!touched) return false;
-      const rows = editableParagraphs(input, object);
       return (
         rows.map((p) => p.text).join('\n') !== object.text ||
+        (object.paragraphs && rows.length !== object.paragraphs.length) ||
         rows.some((p, i) => {
           const prior = object.paragraphs?.[i];
           return (
+            (prior && prior.runs.map((r) => r.text).join('') !== p.text) ||
             p.bullet !== (prior?.bullet || '') ||
             p.level !== (prior?.level || 0) ||
             p.margin !== (prior?.margin || 0)
@@ -400,7 +410,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
       );
     },
     apply(target = object) {
-      if (touched) applyParagraphs(target, editableParagraphs(input, object));
+      if (touched) applyParagraphs(target, rows);
     },
     remember,
     restore,
@@ -409,13 +419,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
       restore(mark);
       paintCaret();
     },
-    size() {
-      adjust();
-      return {
-        w: parseFloat(item.style.width),
-        h: parseFloat(item.style.height),
-      };
-    },
+    size: () => bounds,
     get composing() {
       return composing;
     },

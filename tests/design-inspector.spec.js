@@ -2,6 +2,55 @@ import { test, expect } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import { openFileWindow } from './document-window.js';
 
+test('Point text fits font size changes until its frame is manually resized', async ({ page }, info) => {
+  await page.goto('/');
+  const board = page.locator('.artboard');
+  const frame = board.locator('.item[data-id]');
+  const editor = page.getByRole('textbox', { name: 'Slide text' });
+  const setSize = async (value) => {
+    const field = page.getByLabel('Size (pt)', { exact: true });
+    await field.fill(String(value));
+    await field.press('Enter');
+  };
+  await board.dblclick({ position: { x: 320, y: 110 } });
+  await page.keyboard.insertText('Sample text');
+  await editor.press('Enter');
+  await page.keyboard.insertText('二行目');
+  await page.locator('[data-action="alignright"]').click();
+  const initial = await frame.boundingBox();
+  await setSize(32);
+  await expect(editor).toBeFocused();
+  const grown = await frame.boundingBox();
+  expect(grown.width / initial.width).toBeCloseTo(2, 1);
+  expect(grown.height / initial.height).toBeCloseTo(2, 1);
+  expect(grown.x + grown.width).toBeCloseTo(initial.x + initial.width, 0);
+  await editor.press('ControlOrMeta+Enter');
+  expect(await frame.boundingBox()).toEqual(grown);
+  await setSize(8);
+  const shrunk = await frame.boundingBox();
+  expect(shrunk.width / initial.width).toBeCloseTo(0.5, 1);
+  expect(shrunk.height / initial.height).toBeCloseTo(0.5, 1);
+  expect(shrunk.x + shrunk.width).toBeCloseTo(initial.x + initial.width, 0);
+
+  const height = page.getByLabel('Height (px)', { exact: true });
+  await height.fill('120');
+  await height.press('Enter');
+  const fixed = await frame.boundingBox();
+  await setSize(24);
+  expect(await frame.boundingBox()).toEqual(fixed);
+
+  const download = page.waitForEvent('download');
+  await page.keyboard.press('ControlOrMeta+Shift+s');
+  const path = info.outputPath('fixed-text.pptx');
+  await (await download).saveAs(path);
+  page = await openFileWindow(page, path);
+  const reopened = page.locator('.artboard .item[data-id]');
+  await reopened.click();
+  const saved = await reopened.boundingBox();
+  await setSize(12);
+  expect(await reopened.boundingBox()).toEqual(saved);
+});
+
 test('Design changes apply immediately and preserve the live text selection', async ({
   page,
 }, info) => {

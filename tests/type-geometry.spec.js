@@ -155,3 +155,68 @@ test('Fractional paragraph advances are preserved for small captions and hard br
   expect(dimensions[1][1]).toBeGreaterThan(39.5);
   expect(dimensions[2][1]).toBeGreaterThan(59);
 });
+
+test('Joining and splitting PowerPoint paragraphs keeps their alignment, soft breaks and linked text on save', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { blankDeck, textItem } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const { importDeck } = await import('/src/import.js');
+    const { attr, child, children, desc, parse } = await import('/src/xml.js');
+    const initial = blankDeck();
+    initial.slides[0].items.push(textItem('Seed', 20, 20, 190, 80, 18));
+    const parts = exportDeck(initial);
+    const path = 'ppt/slides/slide1.xml';
+    parts.xml[path] = parts.xml[path].replace(
+      /<a:p>.*?<\/a:p>/,
+      '<a:p><a:pPr algn="ctr"/><a:r><a:t>見出し</a:t></a:r></a:p>' +
+        '<a:p><a:pPr algn="r"><a:defRPr sz="2800" b="1"/></a:pPr>' +
+        '<a:r><a:rPr><a:hlinkClick r:id="rId7"/></a:rPr><a:t>案内</a:t></a:r></a:p>' +
+        '<a:p><a:pPr algn="r"/><a:r><a:t>末尾</a:t></a:r></a:p>'
+    );
+    const opened = importDeck(parts);
+    const base = { ...opened, parts, deck: structuredClone(opened.deck) };
+    const obj = opened.deck.slides[0].items[0];
+    const [heading, linked, tail] = obj.paragraphs;
+    obj.paragraphs = [
+      {
+        ...heading,
+        runs: [...heading.runs, { ...linked.runs[0], text: '案\n内' }],
+      },
+      { ...tail, runs: [{ ...tail.runs[0], text: '末' }] },
+      { ...tail, runs: [{ ...tail.runs[0], text: '尾' }] },
+    ];
+    obj.text = '見出し案\n内\n末\n尾';
+    const changes = exportDeck(opened.deck, base);
+    const doc = parse(changes.xml[path]);
+    const rows = children(desc(doc, 'txBody'), 'p');
+    const reread = importDeck({
+      ...parts,
+      xml: { ...parts.xml, ...changes.xml },
+    });
+    return {
+      rows: rows.map((p) => [attr(child(p, 'pPr'), 'algn'), p.textContent]),
+      breaks: children(rows[0], 'br').length,
+      links: children(rows[0], 'r')
+        .slice(1)
+        .map((r) => attr(desc(r, 'hlinkClick'), 'r:id')),
+      linkedStyle: reread.deck.slides[0].items[0].paragraphs[0].runs
+        .slice(1)
+        .map((r) => [r.text, r.size, r.bold]),
+    };
+  });
+  expect(result.rows).toEqual([
+    ['ctr', '見出し案内'],
+    ['r', '末'],
+    ['r', '尾'],
+  ]);
+  expect(result.breaks).toBe(1);
+  expect(result.links).toEqual(['rId7', 'rId7']);
+  expect(result.linkedStyle).toEqual([
+    ['案', 28, true],
+    ['\n', 28, true],
+    ['内', 28, true],
+  ]);
+});

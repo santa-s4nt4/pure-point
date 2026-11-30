@@ -1,5 +1,5 @@
 // Run on the Windows runner against the installed release, including its real IPC.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +35,30 @@ async function closeViewer(viewer) {
     if (!error.message.includes('has been closed')) throw error;
   });
   await closed;
+}
+
+// Read the OS clipboard from a separate STA process, like a desktop paste target.
+function clipboardImageSize() {
+  return execFileSync('powershell.exe', ['-NoProfile', '-STA', '-Command', `
+    Add-Type -AssemblyName System.Windows.Forms
+    $image = [System.Windows.Forms.Clipboard]::GetImage()
+    if ($image) { Write-Output ("{0}x{1}" -f $image.Width, $image.Height) }
+  `], { encoding: 'utf8' }).trim();
+}
+async function dropMedia(artboard, filename, type) {
+  const bytes = await readFile(new URL('../tests/fixtures/' + filename, import.meta.url));
+  await artboard.evaluate((node, { bytes, filename, type }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)], filename, { type }));
+    const bounds = node.getBoundingClientRect();
+    node.dispatchEvent(new DragEvent('drop', {
+      bubbles: true,
+      cancelable: true,
+      dataTransfer: transfer,
+      clientX: bounds.left + bounds.width / 2,
+      clientY: bounds.top + bounds.height / 2,
+    }));
+  }, { bytes: [...bytes], filename, type });
 }
 
 try {
@@ -103,19 +127,7 @@ try {
   for (const value of ['Live display', 'Another size']) {
     await expect(projected.getByText(value, { exact: true })).toHaveCSS('font-size', '23px');
   }
-  const clip = await readFile(new URL('../tests/fixtures/two-seconds.mp4', import.meta.url));
-  await artboard.evaluate((node, bytes) => {
-    const transfer = new DataTransfer();
-    transfer.items.add(new File([new Uint8Array(bytes)], 'smoke.mp4', { type: 'video/mp4' }));
-    const bounds = node.getBoundingClientRect();
-    node.dispatchEvent(new DragEvent('drop', {
-      bubbles: true,
-      cancelable: true,
-      dataTransfer: transfer,
-      clientX: bounds.left + bounds.width / 2,
-      clientY: bounds.top + bounds.height / 2,
-    }));
-  }, [...clip]);
+  await dropMedia(artboard, 'two-seconds.mp4', 'video/mp4');
   const movie = artboard.locator('.video-surface');
   const projectedMovie = projected.locator('video');
   await expect(movie).toBeVisible({ timeout: 30000 });
@@ -169,7 +181,16 @@ try {
     if (!error.message.includes('has been closed')) throw error;
   });
   await Promise.all([editorClosed, presentationClosed]);
-  await expect(page.locator('.artboard')).toBeVisible();
+  await page.bringToFront();
+  await page.locator('.rail .select-slide').last().click();
+  await page.keyboard.press('Control+c');
+  await expect.poll(clipboardImageSize, { timeout: 30000 }).toBe('1350x1950');
+  await dropMedia(artboard, 'image.png', 'image/png');
+  const picture = artboard.locator('.image-clip img').last();
+  await expect(picture).toHaveJSProperty('naturalWidth', 160);
+  await picture.locator('../..').click();
+  await page.keyboard.press('Control+c');
+  await expect.poll(clipboardImageSize, { timeout: 30000 }).toBe('160x90');
 } finally {
   await browser?.close();
   app.kill();

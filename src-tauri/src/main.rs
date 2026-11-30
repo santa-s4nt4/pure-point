@@ -370,6 +370,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(target_os = "macos")]
             clipboard::read_canvas_clipboard,
+            #[cfg(target_os = "macos")]
+            clipboard::write_canvas_image,
             clipboard::store_selection,
             clipboard::read_selection,
             new_document_window,

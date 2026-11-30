@@ -37,7 +37,7 @@ import {
   solid,
 } from './xml.js';
 import { relationships } from './import.js';
-import { replaceRunText, updateText } from './text.js';
+import { updateText } from './text.js';
 import { hasTextFrame, slideSizes } from './model.js';
 import {
   isPageNumberShape, pageNumberColor, pageNumberItem, pageNumbers,
@@ -63,8 +63,7 @@ function lineSpacingXml(value) {
     ? '<a:spcPts val="' + Math.round(parseFloat(value) * 100) + '"/>'
     : '<a:spcPct val="' + Math.round((value || 1) * 100000) + '"/>';
 }
-function textBody(o) {
-  const [l, t, r, b] = o.inset.map(emu);
+function paragraphsOf(o) {
   let paragraphs = o.paragraphs;
   if (
     paragraphs &&
@@ -75,38 +74,45 @@ function textBody(o) {
     updateText(normalized, o.text);
     paragraphs = normalized.paragraphs;
   }
-  paragraphs ??= o.text.split('\n').map((text) => ({ runs: [{ ...o, text }] }));
-  const runProps = (style) =>
-    `lang="${esc(style.lang || 'ja-JP')}"` +
-    (style.altLang ? ` altLang="${esc(style.altLang)}"` : '') +
-    (style.kern != null ? ` kern="${Math.round(style.kern * 100)}"` : '') +
-    (style.underline ? ` u="${esc(style.underline)}"` : '') +
-    (style.strike ? ` strike="${esc(style.strike)}"` : '') +
-    ` spc="${Math.round((style.letterSpacing || 0) * 100)}" sz="${Math.round(style.size * 100)}" b="${Number(Boolean(style.bold))}" i="${Number(Boolean(style.italic))}"`;
-  const runPaint = (style) =>
-    solid(style.color) +
-    (style.highlight
-      ? `<a:highlight>${rgbColor(style.highlight)}</a:highlight>`
-      : '');
-  const runs = paragraphs
-    .map((p) => {
-      const style = p.base || o;
-      const bullet = p.bullet
-        ? `<a:buChar char="${esc(p.bullet)}"/>`
-        : '<a:buNone/>';
-      const props = `<a:pPr${p.level ? ' lvl="' + p.level + '"' : ''} algn="${align(p.align || o.align)}" marL="${emu(p.margin || 0)}" marR="${emu(p.marginRight || 0)}" indent="${emu(p.indent || 0)}"><a:lnSpc>${lineSpacingXml(p.lineHeight ?? o.lineHeight)}</a:lnSpc><a:spcBef><a:spcPts val="${Math.round((p.before || 0) * 100)}"/></a:spcBef><a:spcAft><a:spcPts val="${Math.round((p.after || 0) * 100)}"/></a:spcAft>${bullet}</a:pPr>`;
-      const text = p.runs
-        .map((run) => {
-          const attrs = `<a:rPr ${runProps(run)}>${runPaint(run)}${typefaces(run)}</a:rPr>`;
-          return run.text
-            .split('\n')
-            .map((line) => `<a:r>${attrs}<a:t>${esc(line)}</a:t></a:r>`)
-            .join(`<a:br>${attrs}</a:br>`);
-        })
-        .join('');
-      return `<a:p>${props}${text}<a:endParaRPr ${runProps(style)}>${runPaint(style)}${typefaces(style)}</a:endParaRPr></a:p>`;
+  return (
+    paragraphs ?? o.text.split('\n').map((text) => ({ runs: [{ ...o, text }] }))
+  );
+}
+const runProps = (style) =>
+  `lang="${esc(style.lang || 'ja-JP')}"` +
+  (style.altLang ? ` altLang="${esc(style.altLang)}"` : '') +
+  (style.kern != null ? ` kern="${Math.round(style.kern * 100)}"` : '') +
+  (style.underline ? ` u="${esc(style.underline)}"` : '') +
+  (style.strike ? ` strike="${esc(style.strike)}"` : '') +
+  ` spc="${Math.round((style.letterSpacing || 0) * 100)}" sz="${Math.round(style.size * 100)}" b="${Number(Boolean(style.bold))}" i="${Number(Boolean(style.italic))}"`;
+const runPaint = (style) =>
+  solid(style.color) +
+  (style.highlight
+    ? `<a:highlight>${rgbColor(style.highlight)}</a:highlight>`
+    : '');
+function runProperties(run) {
+  return `<a:rPr ${runProps(run)}>${runPaint(run)}${typefaces(run)}</a:rPr>`;
+}
+function paragraphXml(p, o) {
+  const style = p.base || o;
+  const bullet = p.bullet
+    ? `<a:buChar char="${esc(p.bullet)}"/>`
+    : '<a:buNone/>';
+  const props = `<a:pPr${p.level ? ' lvl="' + p.level + '"' : ''} algn="${align(p.align || o.align)}" marL="${emu(p.margin || 0)}" marR="${emu(p.marginRight || 0)}" indent="${emu(p.indent || 0)}"><a:lnSpc>${lineSpacingXml(p.lineHeight ?? o.lineHeight)}</a:lnSpc><a:spcBef><a:spcPts val="${Math.round((p.before || 0) * 100)}"/></a:spcBef><a:spcAft><a:spcPts val="${Math.round((p.after || 0) * 100)}"/></a:spcAft>${bullet}</a:pPr>`;
+  const text = p.runs
+    .map((run) => {
+      const attrs = runProperties(run);
+      return run.text
+        .split('\n')
+        .map((line) => `<a:r>${attrs}<a:t>${esc(line)}</a:t></a:r>`)
+        .join(`<a:br>${attrs}</a:br>`);
     })
     .join('');
+  return `<a:p>${props}${text}<a:endParaRPr ${runProps(style)}>${runPaint(style)}${typefaces(style)}</a:endParaRPr></a:p>`;
+}
+function textBody(o) {
+  const [l, t, r, b] = o.inset.map(emu);
+  const runs = paragraphsOf(o).map((p) => paragraphXml(p, o)).join('');
   return `<p:txBody><a:bodyPr wrap="${o.autoWidth || o.noWrap ? 'none' : 'square'}"${o.spaceAtEdges ? ' spcFirstLastPara="1"' : ''} lIns="${l}" tIns="${t}" rIns="${r}" bIns="${b}" anchor="${{ middle: 'ctr', bottom: 'b' }[o.valign] || 't'}">${o.autoWidth ? '<a:spAutoFit/>' : '<a:noAutofit/>'}</a:bodyPr><a:lstStyle/>${runs}</p:txBody>`;
 }
 function shapeXML(o, id) {
@@ -128,23 +134,122 @@ function ensure(parent, space, tag, before) {
   }
   return n;
 }
+const fillNames = ['noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill'];
+const runPropertyOrder = [
+  'ln', ...fillNames, 'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn',
+  'uFillTx', 'uFill', 'latin', 'ea', 'cs', 'sym', 'hlinkClick',
+  'hlinkMouseOver', 'rtl', 'extLst',
+];
 function replacePaint(parent, hex, before) {
   children(parent)
-    .filter((n) =>
-      [
-        'noFill',
-        'solidFill',
-        'gradFill',
-        'blipFill',
-        'pattFill',
-        'grpFill',
-      ].includes(n.localName)
-    )
+    .filter((n) => fillNames.includes(n.localName))
     .forEach((n) => n.remove());
   parent.insertBefore(
     fragment(parent.ownerDocument, solid(hex)),
     before || null
   );
+}
+const textRuns = (p) =>
+  children(p).filter((r) => ['r', 'fld', 'br'].includes(r.localName));
+
+function copyRunProperties(doc, source) {
+  if (!source) return null;
+  const props = doc.createElementNS(A, 'a:rPr');
+  for (const a of source.attributes)
+    props.setAttributeNS(a.namespaceURI, a.name, a.value);
+  for (const c of source.childNodes) props.append(c.cloneNode(true));
+  return props;
+}
+
+// A moved run can inherit a different paragraph font or color. Fill in the
+// resolved style and retain source-only properties such as hyperlinks and fields.
+function movedRunProperties(doc, run, source) {
+  if (!source) return fragment(doc, runProperties(run));
+  const props = source.cloneNode(true);
+  const defaults = fragment(doc, runProperties(run));
+  for (const a of defaults.attributes)
+    if (!props.hasAttributeNS(a.namespaceURI, a.localName))
+      props.setAttributeNS(a.namespaceURI, a.name, a.value);
+  for (const value of children(defaults)) {
+    const names = fillNames.includes(value.localName) ? fillNames : [value.localName];
+    if (children(props).some((n) => names.includes(n.localName))) continue;
+    const before = children(props).find(
+      (n) => runPropertyOrder.indexOf(n.localName) > runPropertyOrder.indexOf(value.localName)
+    );
+    props.insertBefore(value, before || null);
+  }
+  return props;
+}
+
+function writeEditedParagraphs(body, o, old) {
+  const doc = body.ownerDocument;
+  const sources = children(body, 'p');
+  const sourceRuns = sources.map(textRuns);
+  const rows = paragraphsOf(o);
+  const styles = [];
+  // The source indexes identify original XML even after repeated splits,
+  // merges and saves. All clones are made from the untouched source nodes.
+  for (const row of rows) {
+    const sourceIndex = row.sourceParagraph;
+    const source = sources[sourceIndex];
+    const prior = old.paragraphs?.[sourceIndex];
+    if (!source || !prior) {
+      const node = fragment(doc, paragraphXml(row, o));
+      body.insertBefore(node, sources[0] || null);
+      styles.push({ current: row, prior: row });
+      continue;
+    }
+    const node = source.cloneNode(true);
+    body.insertBefore(node, sources[0]);
+    if (
+      row.runs.length === prior.runs.length &&
+      row.runs.every(
+        (r, i) =>
+          r.text === prior.runs[i].text &&
+          r.sourceParagraph === sourceIndex &&
+          r.sourceRun === i
+      )
+    ) {
+      styles.push({ current: row, prior });
+      continue;
+    }
+    const end = child(node, 'endParaRPr');
+    textRuns(node).forEach((r) => r.remove());
+    const currentRuns = [],
+      priorRuns = [];
+    for (const run of row.runs) {
+      const origin = sourceRuns[run.sourceParagraph]?.[run.sourceRun];
+      const previous =
+        old.paragraphs[run.sourceParagraph]?.runs[run.sourceRun] || prior.base;
+      const sourceProps = origin ? child(origin, 'rPr') : end;
+      const moved = origin && run.sourceParagraph !== sourceIndex;
+      // Keep the editor's soft line breaks as DrawingML breaks. An empty
+      // segment on either side of a break is not another empty paragraph.
+      const tokens = run.text.match(/[^\n]+|\n/g) || [''];
+      for (const token of tokens) {
+        const isBreak = token === '\n';
+        const element =
+          origin && (origin.localName === 'br') === isBreak
+            ? origin.cloneNode(true)
+            : doc.createElementNS(A, isBreak ? 'a:br' : 'a:r');
+        child(element, 'rPr')?.remove();
+        const props = moved
+          ? movedRunProperties(doc, run, sourceProps)
+          : copyRunProperties(doc, sourceProps);
+        if (props) element.insertBefore(props, element.firstChild);
+        if (!isBreak) ensure(element, A, 'a:t').textContent = token;
+        node.insertBefore(element, end || null);
+        currentRuns.push(run);
+        priorRuns.push(previous);
+      }
+    }
+    styles.push({
+      current: { ...row, runs: currentRuns },
+      prior: { ...prior, runs: priorRuns },
+    });
+  }
+  for (const p of sources) p.remove();
+  return styles;
 }
 function patchOriginal(n, o, old, reparented = false) {
   const doc = n.ownerDocument,
@@ -205,74 +310,18 @@ function patchOriginal(n, o, old, reparented = false) {
   }
   patchVector(n, o, old, fragment);
   const body = child(n, 'txBody');
-  if (changed('text')) {
-    const next = fragment(doc, textBody(o));
-    if (body) {
-      // Reuse run and paragraph markup for edits within existing paragraphs.
-      // A run keeps its formatting and hyperlink when its characters survive.
-      const paragraphs = children(body, 'p'),
-        lines = children(next, 'p').map((p) =>
-          children(p)
-            .filter((r) => ['r', 'fld', 'br'].includes(r.localName))
-            .map((r) =>
-              r.localName === 'br' ? '\n' : child(r, 't')?.textContent || ''
-            )
-            .join('')
-        );
-      lines.forEach((line, i) => {
-        const p = paragraphs[i];
-        if (!p) {
-          body.appendChild(
-            o.placeholder
-              ? fragment(
-                  doc,
-                  '<a:p><a:r><a:t>' + esc(line) + '</a:t></a:r></a:p>'
-                )
-              : children(next, 'p')[i].cloneNode(true)
-          );
-          return;
-        }
-        const runs = children(p).filter((r) =>
-          ['r', 'fld', 'br'].includes(r.localName)
-        );
-        const prior =
-          old.paragraphs?.[i]?.runs.map((r) => r.text).join('') ?? '';
-        if (line === prior) return;
-        if (!runs.length && !line.includes('\n')) {
-          const run = fragment(doc, '<a:r><a:t>' + esc(line) + '</a:t></a:r>');
-          const end = child(p, 'endParaRPr');
-          if (end) {
-            // PowerPoint uses the paragraph mark's character style when typing
-            // the first character. Preserve original theme references here.
-            const props = doc.createElementNS(A, 'a:rPr');
-            for (const a of end.attributes)
-              props.setAttributeNS(a.namespaceURI, a.name, a.value);
-            for (const c of end.childNodes)
-              props.appendChild(c.cloneNode(true));
-            run.insertBefore(props, run.firstChild);
-          }
-          p.insertBefore(run, end || null);
-          return;
-        }
-        if (!runs.length || runs.some((r) => r.localName === 'br')) {
-          p.replaceWith(children(next, 'p')[i].cloneNode(true));
-          return;
-        }
-        const texts = runs.map((run) => child(run, 't')).filter(Boolean);
-        const authored = o.paragraphs?.[i]?.runs.map((r) => r.text);
-        const values =
-          authored?.length === texts.length && authored.join('') === line
-            ? authored
-            : replaceRunText(
-                texts.map((t) => t.textContent),
-                line
-              );
-        texts.forEach((t, j) => {
-          t.textContent = values[j];
-        });
-      });
-      paragraphs.slice(lines.length).forEach((p) => p.remove());
-    } else n.appendChild(next);
+  let editedStyles;
+  // A paragraph break and a soft break have the same flattened text.
+  const paragraphsChanged =
+    o.paragraphs?.length !== old.paragraphs?.length ||
+    o.paragraphs?.some(
+      (p, i) =>
+        p.runs.map((r) => r.text).join('') !==
+        old.paragraphs?.[i]?.runs.map((r) => r.text).join('')
+    );
+  if (changed('text') || paragraphsChanged) {
+    if (body) editedStyles = writeEditedParagraphs(body, o, old);
+    else n.appendChild(fragment(doc, textBody(o)));
   }
   const tb = child(n, 'txBody');
   if (!tb) return;
@@ -303,8 +352,14 @@ function patchOriginal(n, o, old, reparented = false) {
       );
   }
   for (const [paragraphIndex, p] of children(tb, 'p').entries()) {
-    const current = o.paragraphs?.[paragraphIndex] || o,
-      prior = old.paragraphs?.[paragraphIndex] || old;
+    const current =
+        editedStyles?.[paragraphIndex]?.current ||
+        o.paragraphs?.[paragraphIndex] ||
+        o,
+      prior =
+        editedStyles?.[paragraphIndex]?.prior ||
+        old.paragraphs?.[paragraphIndex] ||
+        old;
     if (current && prior) {
       const ppr = () => ensure(p, A, 'a:pPr', p.firstElementChild);
       const newPlaceholderParagraph =
@@ -369,10 +424,10 @@ function patchOriginal(n, o, old, reparented = false) {
         }
       }
     }
-    if (changed('align'))
+    if (current.align !== prior.align || changed('align'))
       ensure(p, A, 'a:pPr', p.firstElementChild).setAttribute(
         'algn',
-        align(o.align)
+        align(current.align || o.align)
       );
     const styleChanged = (key) =>
       changed(key) ||
@@ -424,15 +479,7 @@ function patchOriginal(n, o, old, reparented = false) {
           style.color,
           children(rp).find(
             (el) =>
-              ![
-                'ln',
-                'noFill',
-                'solidFill',
-                'gradFill',
-                'blipFill',
-                'pattFill',
-                'grpFill',
-              ].includes(el.localName)
+              el.localName !== 'ln' && !fillNames.includes(el.localName)
           )
         );
       if (styleChanged('font') || styleChanged('eastAsianFont')) {

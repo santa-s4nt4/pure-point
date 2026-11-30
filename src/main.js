@@ -28,6 +28,7 @@ import { chooseColor, closeColorPicker } from './color-dialog.js';
 import { documentColors } from './paint.js';
 import { captureSlides, pasteSlides } from './slide-clipboard.js';
 import { objectClipboard } from './object-clipboard.js';
+import { clipboardImage } from './clipboard-image.js';
 import {
   captureClipboardMedia,
   pasteClipboardMedia,
@@ -65,7 +66,7 @@ import {
   ungroup,
 } from './layers.js';
 import { layerPanel, toggleExpanded } from './layer-panel.js';
-import { defaultTextSize, measureTextElement, singleLine } from './text.js';
+import { defaultTextSize, measureTextElement, singleLine, textFrameBounds } from './text.js';
 import { layoutOptions, setTitleSpacing } from './slide-layouts.js';
 import { resizeDeck, sameSlideSize, slideSizeLabel } from './slide-size.js';
 import { chooseLayout } from './layout-picker.js';
@@ -1317,8 +1318,10 @@ function updateObject(key, value, acrossSelection = false) {
   );
   if (!targets.length) return;
   function apply(o) {
-    const intrinsic =
-      o.autoWidth && (runStyle || paragraphStyle) && measureTextBox(o);
+    const fit = o.autoWidth &&
+      ['font', 'size', 'bold', 'italic', 'letterSpacing', 'lineHeight'].includes(key);
+    // Imported AutoFit frames can include additional authored space.
+    const original = fit && o.source != null ? measureTextBox(o) : null;
     o[key] = value;
     if (o.kind === 'callout') {
       if (key === 'cornerRadius') o.calloutShape = value ? 'roundRect' : 'rect';
@@ -1329,7 +1332,7 @@ function updateObject(key, value, acrossSelection = false) {
       o.eastAsianFont = value;
       o.fontCharset = o.eastAsianCharset = '';
     }
-    if (key === 'w' && o.autoWidth) o.autoWidth = false;
+    if (o.autoWidth && (key === 'w' || key === 'h')) o.autoWidth = false;
     if (
       ['dash', 'strokeWidth', 'startArrow', 'endArrow'].includes(key) &&
       !o.stroke
@@ -1346,10 +1349,13 @@ function updateObject(key, value, acrossSelection = false) {
           }
         }
     }
-    if (intrinsic) {
-      const after = measureTextBox(o);
-      o.w = Math.max(2, o.w + after.w - intrinsic.w);
-      o.h = Math.max(1, o.h + after.h - intrinsic.h);
+    if (fit) {
+      const { w, h } = measureTextBox(o);
+      Object.assign(o, textFrameBounds(
+        o,
+        w + (original ? o.w - original.w : 0),
+        h + (original ? o.h - original.h : 0)
+      ));
     }
   }
   if (acrossSelection) change(() => targets.forEach(apply));
@@ -1438,6 +1444,10 @@ const clipboardAvailable = (target) =>
 const clipboard = objectClipboard({
   available: clipboardAvailable,
   destination: active,
+  image(copy) {
+    copy.slides?.forEach(loadSlideFonts);
+    return clipboardImage(copy, deck);
+  },
   async insertExternal({ images, text }, destination) {
     if (
       destination !== active() ||
@@ -1669,17 +1679,11 @@ function startText(event) {
         y: parseFloat(item.style.height) / 2 + delta.y,
       };
     },
-    onInput() {
+    onInput(bounds) {
       if (o.autoWidth) {
-        for (const [key, dim] of [
-          ['w', 'width'],
-          ['h', 'height'],
-        ]) {
+        for (const [key, value] of Object.entries(bounds)) {
           const field = $('#properties [data-field="' + key + '"]');
-          if (field)
-            field.value = +(parseFloat(item.style[dim]) * designUnit).toFixed(
-              2
-            );
+          if (field) field.value = +(value * dimension(key)).toFixed(2);
         }
       }
       status();
@@ -3202,7 +3206,7 @@ window.addEventListener('pointermove', (e) => {
       o,
       resizeDimensions(o, from, west ? -lx : lx, north ? -ly : ly, e.shiftKey, axis)
     );
-    if (o.kind === 'text') o.autoWidth = false;
+    if (from.autoWidth) o.autoWidth = o.w === from.w && o.h === from.h;
     // A proportional edge resize expands on both sides of the perpendicular
     // axis, keeping the midpoint of the opposite edge stationary.
     const mx = axis === 'y' ? 0 : ((o.w - from.w) * (west ? -1 : 1)) / 2,

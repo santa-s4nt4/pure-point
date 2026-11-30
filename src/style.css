@@ -436,8 +436,9 @@ svg {
 .artboard [data-id] > .item-text { pointer-events: auto; }
 .item-text > div,
 .item-text li {
-  position: relative;
-  top: var(--line-offset, 0px);
+  /* Native IME replacement needs a static paragraph. Use the same baseline
+     offset in the slide and the editor so focusing does not move its glyphs. */
+  transform: translateY(var(--line-offset, 0px));
   min-height: var(--minimum-line, 1lh);
 }
 .item-text > div:last-child {
@@ -823,7 +824,7 @@ h3 {
   background: #d62e87;
 }
 .item-text ul,.item-text ol {margin:0;padding:0;list-style:none;}
-.item-text li {position:relative;list-style:none;padding-left:max(var(--bullet-margin,1.5em),calc(var(--bullet-position,.5em) + .5em));text-indent:0;}
+.item-text li {list-style:none;padding-left:max(var(--bullet-margin,1.5em),calc(var(--bullet-position,.5em) + .5em));text-indent:0;}
 .item-text li::before {
   content:var(--bullet-character,'•');position:absolute;left:var(--bullet-position,.5em);top:0;
   pointer-events:none;user-select:none;-webkit-user-select:none;
@@ -845,14 +846,6 @@ h3 {
   background: transparent;
   border: 0;
   caret-color: currentColor;
-}
-/* WebKit can remove a relatively positioned paragraph when replacing its
-   entire marked range during IME confirmation. Keep it in normal flow and
-   apply the PowerPoint baseline offset without changing the editing boundary. */
-.item-text.text-edit > div,
-.item-text.text-edit li {
-  position: static;
-  transform: translateY(var(--line-offset, 0px));
 }
 .artboard .point-text.text-edit {
   outline: var(--hair) solid #394fef;

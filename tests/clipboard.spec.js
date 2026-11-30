@@ -168,3 +168,64 @@ test('Canvas Paste reads the current system clipboard before the first object co
   await paste.click();
   await expect(board.locator('.item-text')).toHaveText('An external caption');
 });
+
+test('Copying a picture or slide puts its pixels on the clipboard and pastes editable content internally', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  const picker = page.waitForEvent('filechooser');
+  await page.locator('[data-action=tool-image]').click();
+  await (await picker).setFiles('tests/fixtures/image.png');
+  const images = page.locator('.artboard .image-clip img');
+  await expect(images).toHaveCount(1);
+
+  const pixels = await images.evaluate((img) => {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    return Array.from(ctx.getImageData(80, 45, 1, 1).data);
+  });
+  async function checkImage(width, height, centers = [pixels]) {
+    // Read through the system clipboard, as another app would.
+    await expect.poll(() => page.evaluate(async (count) => {
+      const [item] = await navigator.clipboard.read();
+      if (!item.types.includes('image/png')) return null;
+      const image = await createImageBitmap(await item.getType('image/png'));
+      const c = document.createElement('canvas');
+      c.width = image.width;
+      c.height = image.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return [image.width, image.height, ...Array.from({ length: count }, (_, i) =>
+        Array.from(ctx.getImageData(image.width / 2, image.height * (i + 0.5) / count, 1, 1).data)
+      )];
+    }, centers.length)).toEqual([width, height, ...centers]);
+  }
+
+  await page.keyboard.press('ControlOrMeta+c');
+  await checkImage(160, 90);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(images).toHaveCount(2);
+  expect(await images.nth(1).getAttribute('src')).toBe(await images.first().getAttribute('src'));
+  await page.keyboard.press('ControlOrMeta+z');
+
+  const slides = page.locator('.rail .select-slide');
+  await slides.first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Copy/ }).click();
+  await checkImage(1920, 1080);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(slides).toHaveCount(2);
+  await expect(images).toHaveCount(1);
+  await expect(images.first()).toHaveJSProperty('naturalWidth', 160);
+  await images.locator('../..').click();
+  await page.keyboard.press('Delete');
+  await expect(images).toHaveCount(0);
+  await slides.first().click();
+  await slides.last().click({ modifiers: ['Shift'] });
+  await page.keyboard.press('ControlOrMeta+c');
+  await checkImage(1920, 2160, [pixels, [255, 255, 255, 255]]);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(slides).toHaveCount(4);
+});

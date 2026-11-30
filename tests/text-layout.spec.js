@@ -26,7 +26,7 @@ test('Text edits use the existing glyphs, stay editable through spacing changes,
   );
   await input.press('ControlOrMeta+Enter');
   const body = board.locator('.item-text');
-  await expect(body).toHaveText('Camera\ngeometry');
+  await expect(body).toHaveText('Camera\ngeometry', { useInnerText: true });
   const bounds = await body.boundingBox();
   await body.dblclick({
     position: { x: bounds.width * 0.33, y: bounds.height * 0.23 },
@@ -67,7 +67,7 @@ test('Text edits use the existing glyphs, stay editable through spacing changes,
   await board.click({ position: { x: 35, y: 35 } });
   await expect(input).toHaveCount(0);
   await expect(board.locator('.select-box')).toHaveCount(0);
-  await expect(body).toHaveText('Camera\ngeometry');
+  await expect(body).toHaveText('Camera\ngeometry', { useInnerText: true });
   // An empty point text box is a provisional edit, including when cancelled.
   await board.dblclick({ position: { x: 45, y: 48 } });
   await input.press('Escape');
@@ -88,7 +88,7 @@ test('Shift H types in multiline point text and flips the object after editing',
   await input.press('Shift+H');
   await expect(input).toBeFocused();
   await input.press('ControlOrMeta+Enter');
-  await expect(frame.locator('.item-text')).toHaveText('\n二行目\nH');
+  await expect(frame.locator('.item-text > div')).toHaveText(['', '二行目', 'H']);
   await expect(frame).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)');
 
   await page.keyboard.press('Shift+h');
@@ -279,10 +279,9 @@ test('Double-clicking an overflowing text line edits that box, and wide leading 
   await height.press('Enter');
   await page.getByLabel('Line spacing', { exact: true }).selectOption('2');
   const point = await board.locator('.item-text').evaluate((n) => {
-    const text = n.firstElementChild.firstChild;
+    const text = n.lastElementChild.firstChild;
     const range = new Range();
-    range.setStart(text, 6);
-    range.setEnd(text, 12);
+    range.selectNodeContents(text);
     const r = range.getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
   });
