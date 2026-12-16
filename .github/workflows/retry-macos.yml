@@ -17,7 +17,7 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Retry once if GitHub could not assign the Apple Silicon runner
+      - name: Retry once if GitHub could not assign the macOS runner
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
           check=$(gh api "$run/attempts/1/jobs" --jq '
-            .jobs[] | select(.name == "build" and (.labels | index("macos-26"))
+            .jobs[] | select(.name == "build" and (.labels | index("macos-26-intel"))
               and ((.runner_name // "") == "") and ((.steps | length) == 0))
             | .check_run_url | split("/") | last')
           if [[ -z "$check" ]]; then exit 0; fi
