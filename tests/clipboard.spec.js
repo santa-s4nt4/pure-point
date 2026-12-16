@@ -230,6 +230,40 @@ test('Copying a picture or slide puts its pixels on the clipboard and pastes edi
   await expect(slides).toHaveCount(4);
 });
 
+test('Slide menu paste recovers when PNG publication replaces the clipboard during read', async ({ page }) => {
+  await page.goto('/');
+  const slide = page.locator('.rail .select-slide').first();
+  await slide.click({ button: 'right' });
+  await page.evaluate(() => {
+    let finish, html;
+    const pending = new Promise(resolve => { finish = resolve; });
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async write([item]) {
+        html = item.getType('text/html');
+        await pending;
+      },
+      async read() {
+        if (finish) {
+          finish();
+          finish = null;
+          throw new DOMException('Clipboard changed', 'NotFoundError');
+        }
+        return [{
+          types: ['image/png', 'text/html'],
+          getType(type) {
+            if (type !== 'text/html') throw Error('Unexpected PNG read');
+            return html;
+          },
+        }];
+      },
+    } });
+  });
+  await page.getByRole('menuitem', { name: /Copy slides/ }).click();
+  await slide.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Paste slides/ }).click();
+  await expect(page.locator('.rail .select-slide')).toHaveCount(2);
+});
+
 test('Slide rasterization under the desktop CSP keeps text, master artwork and readable images when another preview is damaged', async ({
   page,
 }) => {

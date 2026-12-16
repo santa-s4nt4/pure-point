@@ -11,11 +11,19 @@ import {
 const mime = 'application/x-pure-point-clipboard';
 const isImage = (type) => /^image\/(png|jpeg|gif|webp)$/i.test(type);
 
-async function readBrowserClipboard() {
+function selectionToken(data) {
+  return data.token || data.html?.match(/data-pure-point-clipboard="([a-f0-9-]+)"/i)?.[1];
+}
+
+async function readBrowserClipboard(localToken) {
   if (!navigator.clipboard?.read)
     throw Error(`Press ${shortcutLabel('⌘V')} on the canvas to paste from the clipboard.`);
   const data = { html: '', text: '', images: [] };
   for (const item of await navigator.clipboard.read()) {
+    if (!data.html && item.types.includes('text/html')) {
+      data.html = await (await item.getType('text/html')).text();
+      if (localToken && selectionToken(data) === localToken) return data;
+    }
     const imageType = item.types.find(isImage);
     if (imageType) {
       const blob = await item.getType(imageType);
@@ -25,8 +33,6 @@ async function readBrowserClipboard() {
         })
       );
     }
-    if (!data.html && item.types.includes('text/html'))
-      data.html = await (await item.getType('text/html')).text();
     if (item.types.includes('text/plain')) {
       const text = await (await item.getType('text/plain')).text();
       data.text += (data.text ? '\n' : '') + text;
@@ -45,6 +51,7 @@ export function objectClipboard({
   onError,
 }) {
   let clip;
+  let pendingImage;
   let copySequence = 0;
   const broker =
     !native && typeof SharedWorker !== 'undefined'
@@ -104,8 +111,10 @@ export function objectClipboard({
       releaseClipboardMedia(clip?.media).catch(onError);
       clip = { ...next, token };
       publish(clip).catch(onError);
-      writeImage(clip, sequence).catch((error) => {
+      pendingImage = writeImage(clip, sequence).catch((error) => {
         if (sequence === copySequence) onError(error);
+      }).finally(() => {
+        if (sequence === copySequence) pendingImage = null;
       });
     } catch (error) {
       releaseClipboardMedia(next?.media).catch(onError);
@@ -143,12 +152,6 @@ export function objectClipboard({
     await navigator.clipboard.write([
       new ClipboardItem({ 'image/png': rendering, 'text/html': html }),
     ]);
-  }
-  function selectionToken(data) {
-    return (
-      data.token ||
-      data.html?.match(/data-pure-point-clipboard="([a-f0-9-]+)"/i)?.[1]
-    );
   }
   async function place(data, slide, slidesOnly = false) {
     const canPaste = () =>
@@ -229,9 +232,21 @@ export function objectClipboard({
     async paste(slidesOnly = false) {
       if (!available(document.activeElement)) return;
       const slide = destination();
-      const data = nativeMac
-        ? await readCanvasClipboard()
-        : await readBrowserClipboard();
+      let data;
+      if (nativeMac) data = await readCanvasClipboard();
+      else {
+        const writing = pendingImage;
+        try {
+          data = await readBrowserClipboard(clip?.token);
+        } catch (error) {
+          if (!writing || !['NotFoundError', 'DataError', 'AbortError'].includes(error.name))
+            throw error;
+        }
+        if (writing && !data?.html && !data?.text && !data?.images.length) {
+          await writing;
+          data = await readBrowserClipboard(clip?.token);
+        }
+      }
       await place(data, slide, slidesOnly);
     },
   };
