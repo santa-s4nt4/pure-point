@@ -21,7 +21,7 @@ jobs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       commit: ${{ steps.version.outputs.commit }}
       tag: ${{ steps.version.outputs.tag }}
-    runs-on: macos-15
+    runs-on: ${{ github.run_attempt == '1' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
