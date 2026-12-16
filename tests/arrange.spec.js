@@ -244,9 +244,12 @@ test('The navigator pastes independent slides in order, including notes and impo
   }
   await tiles.nth(2).click();
   await tiles.nth(0).click({ modifiers: ['ControlOrMeta'] });
+  const originalPreview = await tiles.first().locator('.scene').elementHandle();
   await page.keyboard.press('ControlOrMeta+c');
   await page.keyboard.press('ControlOrMeta+v');
   await expect(tiles).toHaveCount(6);
+  expect(await originalPreview.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(tiles.last()).toHaveAccessibleName('Slide 6');
   await expect(page.locator('.rail .chosen')).toHaveCount(2);
   await expect(page.locator('.rail .active')).toHaveAttribute(
     'data-slide',

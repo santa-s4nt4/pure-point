@@ -4,6 +4,7 @@
 
 int pp_render_pdf(const char *, const char *, double, double, size_t, bool, char *, size_t);
 bool pp_promise_canvas_image(const char *);
+char *pp_read_canvas_clipboard(const char *);
 bool pp_copy_rendered_pdf(const char *, const char *, size_t, size_t);
 void pp_cancel_canvas_image(const char *);
 
@@ -34,6 +35,9 @@ int main(int argc, char **argv) {
         [testBoard setString:[NSString stringWithFormat:@"<span data-pure-point-clipboard=\"%@\"></span>", token]
                      forType:NSPasteboardTypeHTML];
         if (!pp_promise_canvas_image(token.UTF8String)) return 3;
+        char *selection = pp_read_canvas_clipboard(token.UTF8String);
+        if (!selection || !strstr(selection, token.UTF8String)) return 5;
+        free(selection);
 
         NSTask *reader = [NSTask new];
         reader.executableURL = [NSURL fileURLWithPath:@(argv[0])];

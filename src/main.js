@@ -342,9 +342,10 @@ async function shareDocument() {
     shareButton.disabled = busy;
   }
 }
-function snapshot() {
+function snapshot(insertedSlides) {
   return {
-    deck: JSON.stringify(deck),
+    deck: insertedSlides ? null : JSON.stringify(deck),
+    insertedSlides,
     index,
     selection,
     additionalSelection: [...additionalSelection],
@@ -362,15 +363,15 @@ function record(before) {
   while (
     history.length > 50 ||
     (history.length > 1 &&
-      history.reduce((s, h) => s + h.deck.length, 0) > 16_000_000)
+      history.reduce((sum, entry) => sum + (entry.deck?.length || 0), 0) > 16_000_000)
   )
     history.shift();
   future = [];
   currentRevision = ++serial;
   status();
 }
-function change(fn) {
-  const before = numberAdjustment?.before || snapshot();
+function change(fn, insertedSlides) {
+  const before = numberAdjustment?.before || snapshot(insertedSlides);
   fn();
   record(before);
   render();
@@ -379,12 +380,17 @@ function restore(from, to) {
   const snap = from.pop();
   if (!snap) return;
   to.push(snapshot());
-  const restored = JSON.parse(snap.deck);
-  if (!sameSlideSize(deck, restored)) {
-    zoom = 'fit';
-    panOrigin = null;
+  if (snap.insertedSlides) {
+    const { at, count } = snap.insertedSlides;
+    deck.slides.splice(at, count);
+  } else {
+    const restored = JSON.parse(snap.deck);
+    if (!sameSlideSize(deck, restored)) {
+      zoom = 'fit';
+      panOrigin = null;
+    }
+    deck = restored;
   }
-  deck = restored;
   index = snap.index;
   setSelection(
     [...(snap.additionalSelection || []), snap.selection].filter(Boolean)
@@ -1534,7 +1540,7 @@ const clipboard = objectClipboard({
         overviewSlides.reveal(active());
         pinPosition = null;
         pinning = false;
-      });
+      }, { at, count: slides.length });
       $(
         overview ? '.sorter .active' : '.rail .select-slide.active'
       )?.scrollIntoView({ block: 'nearest' });
@@ -2028,54 +2034,12 @@ function bindSlideList(host, browser) {
       });
     }
   });
-  host.addEventListener('dragstart', (e) => {
-    const tile = e.target.closest('[data-slide]');
-    if (!tile) return;
-    const slide = deck.slides[Number(tile.dataset.slide)];
-    const ids = slideIds().has(slide.id) ? [...slideIds()] : [slide.id];
-    e.dataTransfer.setData(
-      'application/x-pure-point-slides',
-      JSON.stringify(ids)
-    );
-    e.dataTransfer.effectAllowed = 'move';
-    browser.dragPreview(e, tile, ids);
-  });
-  host.addEventListener('dragover', (e) => {
-    if (!e.dataTransfer.types.includes('application/x-pure-point-slides'))
-      return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    host.querySelector('.drop-target')?.classList.remove('drop-target');
-    e.target
-      .closest('.slide-tile,.section-label')
-      ?.classList.add('drop-target');
-  });
-  host.addEventListener('dragleave', (e) => {
-    if (!host.contains(e.relatedTarget))
-      host.querySelector('.drop-target')?.classList.remove('drop-target');
-  });
-  host.addEventListener('dragend', () =>
-    host.querySelector('.drop-target')?.classList.remove('drop-target')
-  );
-  host.addEventListener('drop', (e) => {
-    const raw = e.dataTransfer.getData('application/x-pure-point-slides');
-    if (!raw) return;
-    e.preventDefault();
-    e.stopPropagation();
-    host.querySelector('.drop-target')?.classList.remove('drop-target');
-    let keys;
-    try {
-      keys = JSON.parse(raw);
-    } catch {
-      return;
-    }
-    if (!Array.isArray(keys)) return;
-    const ids = new Set(
-      keys.filter((id) => deck.slides.some((s) => s.id === id))
-    );
-    if (!ids.size) return;
-    const tile = e.target.closest('[data-slide]'),
-      section = e.target.closest('[data-section]'),
+  browser.bindDrag((ids, target) => {
+    if (busy) return;
+    const tile = target.matches('.slide-tile')
+        ? target.querySelector('[data-slide]')
+        : null,
+      section = target.closest('[data-section]'),
       destination = tile && deck.slides[Number(tile.dataset.slide)];
     if (destination && ids.has(destination.id)) return;
     const current = active().id;

@@ -5,6 +5,43 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
+test('Mac slide paste uses the editable selection while its PNG is still pending', async ({ page }) => {
+  await page.route('**/pending-image', route => route.fulfill({
+    contentType: 'text/html', body: '<!doctype html><textarea></textarea>',
+  }));
+  await page.goto('/pending-image');
+  const result = await page.evaluate(async () => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    window.isTauri = true;
+    let token;
+    window.__TAURI_INTERNALS__ = {
+      async invoke(command, args) {
+        if (command === 'store_selection') token = args.token;
+        if (command === 'read_canvas_clipboard') return { token, images: [] };
+      },
+    };
+    const { objectClipboard } = await import('/src/object-clipboard.js');
+    const slides = [];
+    objectClipboard({
+      available: target => target === document.body,
+      destination: () => document.body,
+      capture: () => ({ slides: ['cover'], text: 'Cover' }),
+      insert: copy => slides.push(...copy.slides),
+      image: () => new Promise(() => {}),
+      onError: error => { throw error; },
+    });
+    document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: new DataTransfer() }));
+    const paste = () => document.dispatchEvent(new KeyboardEvent('keydown', {
+      code: 'KeyV', metaKey: true, cancelable: true,
+    }));
+    const canvasDefault = paste();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    document.querySelector('textarea').focus();
+    return { slides, canvasDefault, textDefault: paste() };
+  });
+  expect(result).toEqual({ slides: ['cover'], canvasDefault: false, textDefault: true });
+});
+
 test('AppKit paste reads the photo, text and background from a copied deck', async ({ page }, info) => {
   test.skip(process.platform !== 'darwin', 'Uses the macOS system pasteboard and WebKit.');
   const binary = info.outputPath('clipboard-reader');

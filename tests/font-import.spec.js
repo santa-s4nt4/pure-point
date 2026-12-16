@@ -1,5 +1,78 @@
 import { test, expect } from '@playwright/test';
 
+test('DrawingML preset text colors render on dark slides and survive copying', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { blankDeck, textItem } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const { importDeck } = await import('/src/import.js');
+    const { itemNode } = await import('/src/view.js');
+    const deck = blankDeck();
+    deck.slides[0].bg = '#000000';
+    deck.slides[0].items = [textItem('Title', 0, 0, 300, 50, 32)];
+    const parts = exportDeck(deck);
+    const path = 'ppt/slides/slide1.xml';
+    const names = ['white', 'dkBlue', 'ltGreen', 'medVioletRed', 'unknown'];
+    const runs = names.map((name) =>
+      `<a:r><a:rPr><a:solidFill><a:prstClr val="${name}"/></a:solidFill></a:rPr><a:t>${name}</a:t></a:r>`
+    );
+    parts.xml[path] = parts.xml[path].replace(
+      /<a:p>.*?<\/a:p>/,
+      '<a:p><a:pPr><a:defRPr><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:defRPr></a:pPr>' +
+        runs.join('') +
+        '<a:r><a:rPr><a:solidFill><a:prstClr val="red"><a:alpha val="50000"/></a:prstClr></a:solidFill></a:rPr><a:t>red</a:t></a:r></a:p>'
+    );
+    const box = importDeck(parts).deck.slides[0].items[0];
+    const node = itemNode(box, {}, true);
+    const copy = blankDeck();
+    copy.slides[0].items = [box];
+    const saved = importDeck(exportDeck(copy)).deck.slides[0].items[0];
+    return {
+      title: node.querySelector('[data-run-index]').style.color,
+      copied: saved.paragraphs[0].runs.map((run) => run.color),
+    };
+  });
+  expect(result.title).toBe('rgb(255, 255, 255)');
+  expect(result.copied).toEqual([
+    '#FFFFFF', '#00008B', '#90EE90', '#C71585', '#000000', '#FF000080',
+  ]);
+});
+
+test('shape font colors override master defaults and yield to direct text formatting', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const colors = await page.evaluate(async () => {
+    const { blankDeck } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const { importDeck } = await import('/src/import.js');
+    const { itemNode } = await import('/src/view.js');
+    const { rawSlide, solid } = await import('/src/xml.js');
+    const parts = exportDeck(blankDeck());
+    const master = 'ppt/slideMasters/slideMaster1.xml';
+    parts.xml[master] = parts.xml[master].replace(
+      '<p:otherStyle/>',
+      '<p:otherStyle><a:lvl1pPr><a:defRPr>' + solid('#000000') +
+        '</a:defRPr></a:lvl1pPr></p:otherStyle>'
+    );
+    parts.xml['ppt/slides/slide1.xml'] = rawSlide(
+      '', '#000000',
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/>' +
+        '<p:style><a:fontRef idx="minor"><a:schemeClr val="bg1"/></a:fontRef></p:style>' +
+        '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>First</a:t></a:r>' +
+        '<a:r><a:rPr>' + solid('#00AA44') + '</a:rPr><a:t>Second</a:t></a:r></a:p>' +
+        '<a:p><a:pPr><a:defRPr>' + solid('#8855CC') + '</a:defRPr></a:pPr>' +
+        '<a:r><a:t>Third</a:t></a:r></a:p></p:txBody></p:sp>'
+    );
+    const box = importDeck(parts).deck.slides[0].items[0];
+    const node = itemNode(box, {}, true);
+    return [...node.querySelectorAll('[data-run-index]')].map((run) => run.style.color);
+  });
+  expect(colors).toEqual(['rgb(255, 255, 255)', 'rgb(0, 170, 68)', 'rgb(136, 85, 204)']);
+});
+
 test('DrawingML script fonts, kerning and empty paragraph metrics survive editing and saving', async ({
   page,
 }) => {

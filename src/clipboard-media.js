@@ -26,12 +26,7 @@ export function captureClipboardMedia(items, sourceAssets) {
 }
 export function pasteClipboardMedia(clonedItems, capture, destinationAssets) {
   const identity = (value) => value?.token || value;
-  const existing = new Map(
-    Object.entries(destinationAssets).map(([path, value]) => [
-      identity(value),
-      path,
-    ])
-  );
+  let existing;
   const changes = [];
   const additions = Object.create(null);
   mediaReferences(clonedItems, (item, key) => {
@@ -39,8 +34,11 @@ export function pasteClipboardMedia(clonedItems, capture, destinationAssets) {
       asset = capture?.assets?.[source];
     if (!asset) throw Error('The copied media is no longer available.');
     const id = identity(asset);
-    let path =
-      identity(destinationAssets[source]) === id ? source : existing.get(id);
+    if (identity(destinationAssets[source]) === id) return;
+    existing ??= new Map(
+      Object.entries(destinationAssets).map(([path, value]) => [identity(value), path])
+    );
+    let path = existing.get(id);
     if (!path) {
       const ext =
         source.match(/\.([a-z\d]{1,8})$/i)?.[1].toLowerCase() || 'bin';

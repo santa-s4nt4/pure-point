@@ -10,6 +10,7 @@ import { readDocumentMetadata } from './document-metadata.js';
 import { readLayerFlags } from './layer-xml.js';
 import { readPictureMedia } from './media-xml.js';
 import { readTable } from './table.js';
+import { cssColor, rgbaHex } from './paint.js';
 import {
   hasPageNumberSetting,
   isPageNumberShape,
@@ -44,15 +45,32 @@ const points = (node, key, fallback = 0) =>
   node?.hasAttribute(key) ? Number(attr(node, key)) / 12700 : fallback;
 const first = (...values) =>
   values.find((v) => v !== undefined && v !== null && v !== '');
+const presetColors = new Map();
+function presetColor(value) {
+  if (presetColors.has(value)) return presetColors.get(value);
+  if (!/^[a-z]+$/i.test(value)) return;
+  const name = value
+    .replace(/^dk(?=[A-Z])/, 'dark')
+    .replace(/^lt(?=[A-Z])/, 'light')
+    .replace(/^med(?=[A-Z])/, 'medium');
+  const parsed = cssColor(name);
+  if (!parsed || parsed.alpha === 0) return;
+  const rgb = rgbaHex(parsed.rgb).slice(1);
+  presetColors.set(value, rgb);
+  return rgb;
+}
+function colorValue(node, theme) {
+  const value = attr(node, 'val');
+  if (node?.localName === 'srgbClr') return value;
+  if (node?.localName === 'sysClr') return attr(node, 'lastClr');
+  if (node?.localName === 'prstClr') return presetColor(value);
+  if (node?.localName === 'schemeClr' && theme)
+    return theme.colors[theme.map[value] || value];
+}
 function color(node, theme, fallback = null) {
   if (!node) return fallback;
-  const n = children(node)[0];
-  if (!n) return fallback;
-  let value = attr(n, 'val');
-  if (n.localName === 'schemeClr')
-    value = theme.colors[theme.map[value] || value];
-  else if (n.localName === 'sysClr') value = attr(n, 'lastClr');
-  else if (n.localName !== 'srgbClr') return fallback;
+  const n = child(node);
+  const value = colorValue(n, theme);
   if (!/^[a-f\d]{6}$/i.test(value || '')) return fallback;
   let channels = [0, 2, 4].map((i) => parseInt(value.slice(i, i + 2), 16));
   let alpha = 1;
@@ -96,8 +114,7 @@ function themeFor(theme, master, layout, page) {
     minor: 'Arial',
   };
   for (const n of children(desc(theme, 'clrScheme')))
-    result.colors[n.localName] =
-      attr(children(n)[0], 'lastClr') || attr(children(n)[0], 'val');
+    result.colors[n.localName] = colorValue(child(n));
   for (const map of [
     desc(master, 'clrMap'),
     desc(layout, 'overrideClrMapping'),
@@ -349,35 +366,39 @@ function readShape(n, ctx, index, layer, master) {
       ctx.master,
       title ? 'titleStyle' : desc(n, 'ph') ? 'bodyStyle' : 'otherStyle'
     );
+    const textStyles = [
+      { list: ctx.defaults },
+      { list: masterStyle },
+      ...styles.map((source, index) => ({
+        list: child(bodies[index], 'lstStyle'),
+        color: color(child(child(source, 'style'), 'fontRef'), ctx.theme),
+      })).reverse(),
+    ];
     obj.paragraphs = children(body, 'p').map((p, sourceParagraph) => {
       const pp = child(p, 'pPr'),
         level = 'lvl' + (1 + Number(attr(pp, 'lvl', 0))) + 'pPr';
-      const lists = [
-        ctx.defaults,
-        masterStyle,
-        ...bodies.map((b) => child(b, 'lstStyle')).reverse(),
-      ];
-      const defaults = lists
-        .flatMap((list) => [child(list, 'defPPr'), child(list, level)])
-        .concat(pp)
-        .filter(Boolean);
-      const base = defaults.reduce(
-        (s, d) => textStyle(child(d, 'defRPr'), s, ctx.theme),
-        {
-          font: title ? ctx.theme.major : ctx.theme.minor,
-          eastAsianFont: title ? ctx.theme.majorEA : ctx.theme.minorEA,
-          fallbackFont: ctx.theme.minor,
-          eastAsianFallback: ctx.theme.minorEA,
-          size: title ? 32 : 18,
-          color: color(
-            desc(child(n, 'style'), 'fontRef'),
-            ctx.theme,
-            '#222222'
-          ),
-          bold: false,
-          italic: false,
-        }
-      );
+      const defaults = [];
+      let base = {
+        font: title ? ctx.theme.major : ctx.theme.minor,
+        eastAsianFont: title ? ctx.theme.majorEA : ctx.theme.minorEA,
+        fallbackFont: ctx.theme.minor,
+        eastAsianFallback: ctx.theme.minorEA,
+        size: title ? 32 : 18,
+        color: '#222222',
+        bold: false,
+        italic: false,
+      };
+      function applyParagraph(properties) {
+        if (!properties) return;
+        defaults.push(properties);
+        base = textStyle(child(properties, 'defRPr'), base, ctx.theme);
+      }
+      for (const style of textStyles) {
+        if (style.color) base.color = style.color;
+        applyParagraph(child(style.list, 'defPPr'));
+        applyParagraph(child(style.list, level));
+      }
+      applyParagraph(pp);
       const runs = children(p)
         .filter((r) => ['r', 'br', 'fld'].includes(r.localName))
         .map((r, sourceRun) => ({

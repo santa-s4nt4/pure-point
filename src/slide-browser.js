@@ -80,6 +80,74 @@ export function addSection(deck, name, ids) {
   deck.slides = rest;
   return section;
 }
+function trackSlideDrag(start, host, createPreview, drop) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let preview, target, scrollFrame;
+  function updateTarget(pointer) {
+    cancelAnimationFrame(scrollFrame);
+    const hit = document.elementFromPoint(pointer.clientX, pointer.clientY);
+    const list = hit?.closest('.thumbs,.sorter');
+    const next = list && (hit.closest('.slide-tile,.section-label') || list);
+    if (next !== target) {
+      target?.classList.remove('drop-target');
+      target = next;
+      if (target && target !== list) target.classList.add('drop-target');
+    }
+    if (!list) return;
+    const bounds = list.getBoundingClientRect();
+    const step =
+      Math.min(0, pointer.clientY - bounds.top - 32) +
+      Math.max(0, pointer.clientY - bounds.bottom + 32);
+    if (step) {
+      scrollFrame = requestAnimationFrame(() => {
+        const previous = list.scrollTop;
+        list.scrollTop += Math.sign(step) * Math.ceil(Math.abs(step) / 3);
+        if (list.scrollTop !== previous) updateTarget(pointer);
+      });
+    }
+  }
+  function move(pointer) {
+    if (pointer.pointerId !== start.pointerId) return;
+    if (!start.target.isConnected || !pointer.buttons) return finish(pointer);
+    const dx = pointer.clientX - start.clientX;
+    const dy = pointer.clientY - start.clientY;
+    if (!preview) {
+      if (Math.hypot(dx, dy) < 4) return;
+      host.setPointerCapture(start.pointerId);
+      preview = createPreview();
+      document.body.append(preview);
+      host.classList.add('dragging-slides');
+    }
+    preview.style.transform = `translate(${dx}px, ${dy}px)`;
+    updateTarget(pointer);
+  }
+  function finish(event) {
+    if (event.pointerId != null && event.pointerId !== start.pointerId) return;
+    if (event.type === 'lostpointercapture' && event.target !== host) return;
+    lifetime.abort();
+    if (!preview) return;
+    if (event.type === 'pointerup') updateTarget(event);
+    cancelAnimationFrame(scrollFrame);
+    preview.remove();
+    host.classList.remove('dragging-slides');
+    target?.classList.remove('drop-target');
+    if (event.type === 'pointerup' && target && start.target.isConnected)
+      drop(target);
+  }
+  function escape(event) {
+    if (event.key !== 'Escape' || !preview) return;
+    event.preventDefault();
+    event.stopPropagation();
+    finish(event);
+  }
+  window.addEventListener('pointermove', move, { signal });
+  window.addEventListener('pointerup', finish, { signal });
+  window.addEventListener('pointercancel', finish, { signal });
+  window.addEventListener('blur', finish, { signal });
+  window.addEventListener('keydown', escape, { capture: true, signal });
+  host.addEventListener('lostpointercapture', finish, { signal });
+}
 export function slideBrowser(host, { sorter = false, prepareSlide } = {}) {
   let state,
     layout,
@@ -139,19 +207,82 @@ export function slideBrowser(host, { sorter = false, prepareSlide } = {}) {
     }
     selected = new Set(ids);
   }
-  function render(deck, assets, index, ids, refreshPreview = true) {
-    const nextLayout = JSON.stringify([
+  function updateIndex(button, slide, index) {
+    button.dataset.slide = index;
+    button.title = 'Slide ' + (index + 1) + (slide.hidden ? ' · Hidden' : '');
+    button.setAttribute('aria-label', button.title);
+    button.firstElementChild.dataset.preview = index;
+    button.lastElementChild.textContent = index + 1;
+    const hide = button.nextElementSibling;
+    hide.dataset.hideSlide = index;
+    hide.title = (slide.hidden ? 'Show' : 'Hide') + ' slide ' + (index + 1);
+    hide.setAttribute('aria-label', hide.title);
+  }
+  function createTile(slide, index) {
+    const tile = el('div', 'slide-tile' + (slide.hidden ? ' slide-hidden' : ''));
+    const button = el('button', 'select-slide');
+    button.type = 'button';
+    button.setAttribute('aria-selected', 'false');
+    const frame = el('div', 'thumb-frame');
+    frame.style.aspectRatio = state.deck.w + '/' + state.deck.h;
+    button.append(frame, el('span', 'thumb-num'));
+    const hide = el('button', 'slide-eye');
+    hide.type = 'button';
+    hide.innerHTML = icon(slide.hidden ? 'hidden' : 'eye', 13);
+    tile.append(button, hide);
+    updateIndex(button, slide, index);
+    buttons.set(slide.id, button);
+    lazy.observe(frame);
+    return tile;
+  }
+  function layoutKey(deck, slides) {
+    return JSON.stringify([
       deck.w,
       deck.h,
       deck.showPageNumbers,
       deck.sections,
-      deck.slides.map((s) => [s.id, s.sectionId, s.hidden]),
+      slides.map((s) => [s.id, s.sectionId, s.hidden]),
     ]);
-    if (
-      state?.deck === deck &&
-      state.assets === assets &&
-      layout === nextLayout
-    ) {
+  }
+  function insertTiles(deck, index, count) {
+    const previous = buttons.get(deck.slides[index - 1]?.id)?.parentElement;
+    if (!previous) return false;
+    const slides = deck.slides.slice();
+    const added = slides.splice(index, count);
+    if (added.some((slide) => slide.sectionId !== slides[index - 1].sectionId) ||
+        layoutKey(deck, slides) !== layout) return false;
+    const cards = previous.parentElement;
+    const fragment = document.createDocumentFragment();
+    added.forEach((slide, offset) => fragment.append(createTile(slide, index + offset)));
+    cards.insertBefore(fragment, previous.nextSibling);
+    if (deck.sections?.length)
+      cards.previousElementSibling.querySelector('small').textContent = cards.childElementCount;
+    state.numbers = pageNumbers(deck);
+    const refresh = [];
+    for (let position = index + count; position < deck.slides.length; position++) {
+      const slide = deck.slides[position];
+      const button = buttons.get(slide.id);
+      if (!button) continue;
+      updateIndex(button, slide, position);
+      const frame = button.firstElementChild;
+      if (deck.showPageNumbers && frame.firstElementChild && !slide.hidden)
+        refresh.push(frame);
+    }
+    const widths = refresh.map((frame) => frame.clientWidth);
+    refresh.forEach((frame, index) => preview(frame, widths[index]));
+    return true;
+  }
+  function render(deck, assets, index, ids, refreshPreview = true) {
+    const nextLayout = layoutKey(deck, deck.slides);
+    const sameDocument = state?.deck === deck && state.assets === assets;
+    const count = deck.slides.length - state?.count;
+    if (sameDocument && count > 0 && insertTiles(deck, index, count)) {
+      state.count = deck.slides.length;
+      layout = nextLayout;
+      highlight(index, ids);
+      return;
+    }
+    if (sameDocument && layout === nextLayout) {
       highlight(index, ids);
       if (refreshPreview) {
         const frame = buttons.get(activeId)?.firstElementChild;
@@ -160,7 +291,7 @@ export function slideBrowser(host, { sorter = false, prepareSlide } = {}) {
       return;
     }
     const scroll = host.scrollTop;
-    state = { deck, assets, numbers: pageNumbers(deck) };
+    state = { deck, assets, numbers: pageNumbers(deck), count: deck.slides.length };
     layout = nextLayout;
     activeId = null;
     selected.clear();
@@ -187,98 +318,80 @@ export function slideBrowser(host, { sorter = false, prepareSlide } = {}) {
       }
       if (collapsed.has(run.id)) continue;
       const cards = el('div', sorter ? 'sorter-grid' : 'rail-list');
-      for (const { slide: s, index: i } of run.slides) {
-        const tile = el(
-            'div',
-            'slide-tile' + (s.hidden ? ' slide-hidden' : '')
-          ),
-          b = el('button', 'select-slide');
-        b.type = 'button';
-        b.dataset.slide = i;
-        buttons.set(s.id, b);
-        b.title = 'Slide ' + (i + 1) + (s.hidden ? ' · Hidden' : '');
-        b.setAttribute('aria-label', b.title);
-        b.setAttribute('aria-selected', 'false');
-        b.draggable = true;
-        const frame = el('div', 'thumb-frame');
-        frame.style.aspectRatio = deck.w + '/' + deck.h;
-        frame.dataset.preview = i;
-        const number = el('span', 'thumb-num');
-        number.textContent = i + 1;
-        b.append(frame, number);
-        tile.append(b);
-        const hide = el('button', 'slide-eye');
-        hide.type = 'button';
-        hide.dataset.hideSlide = i;
-        hide.innerHTML = icon(s.hidden ? 'hidden' : 'eye', 13);
-        hide.title = (s.hidden ? 'Show' : 'Hide') + ' slide ' + (i + 1);
-        hide.setAttribute('aria-label', hide.title);
-        tile.append(hide);
-        cards.append(tile);
-        lazy.observe(frame);
-      }
+      for (const { slide, index } of run.slides) cards.append(createTile(slide, index));
       host.append(cards);
     }
     highlight(index, ids);
     host.scrollTop = scroll;
   }
+  function dragPreview(event, tile, front, ids) {
+    const { deck, assets, numbers } = state;
+    const cards = [front];
+    for (const slide of deck.slides) {
+      if (cards.length === Math.min(3, ids.size)) break;
+      if (slide !== front && ids.has(slide.id)) cards.push(slide);
+    }
+    const rect = tile.querySelector('.thumb-frame').getBoundingClientRect();
+    const width = Math.min(160, rect.width);
+    const height = (width * deck.h) / deck.w;
+    const offset = (cards.length - 1) * 5;
+    const preview = el('div', 'slide-drag-preview');
+    preview.setAttribute('aria-hidden', 'true');
+    const grabX = Math.max(
+      0,
+      Math.min(1, (event.clientX - rect.left) / rect.width)
+    );
+    const grabY = Math.max(
+      0,
+      Math.min(1, (event.clientY - rect.top) / rect.height)
+    );
+    Object.assign(preview.style, {
+      left: event.clientX - grabX * width + 'px',
+      top: event.clientY - grabY * height + 'px',
+      width: width + offset + 'px',
+      height: height + offset + 'px',
+    });
+    for (let index = cards.length - 1; index >= 0; index--) {
+      const card = el('div', 'drag-card');
+      Object.assign(card.style, {
+        width: width + 'px',
+        height: height + 'px',
+        left: index * 5 + 'px',
+        top: index * 5 + 'px',
+      });
+      const slide = cards[index];
+      let content = buttons.get(slide.id)?.querySelector('.scene')?.cloneNode(true);
+      if (!content) {
+        prepareSlide?.(slide);
+        content = scene(slide, deck, assets, false, false, numbers);
+      }
+      content.style.transform = `scale(${width / deck.w})`;
+      card.append(content);
+      preview.append(card);
+    }
+    if (ids.size > 1) {
+      const count = el('span', 'drag-count');
+      count.textContent = ids.size;
+      preview.append(count);
+    }
+    return preview;
+  }
   return {
     render,
     highlight,
-    dragPreview(event, tile, ids) {
-      const { deck, assets, numbers } = state;
-      const front = deck.slides[Number(tile.dataset.slide)];
-      const selectedIds = new Set(ids);
-      const cards = [
-        front,
-        ...deck.slides
-          .filter((s) => s !== front && selectedIds.has(s.id))
-          .slice(0, 2),
-      ];
-      const rect = tile.querySelector('.thumb-frame').getBoundingClientRect();
-      const width = Math.min(160, rect.width);
-      const height = (width * deck.h) / deck.w;
-      const offset = (cards.length - 1) * 5;
-      const preview = el('div', 'slide-drag-preview');
-      preview.setAttribute('aria-hidden', 'true');
-      Object.assign(preview.style, {
-        left: rect.left + 'px',
-        top: rect.top + 'px',
-        width: width + offset + 'px',
-        height: height + offset + 'px',
+    bindDrag(drop) {
+      host.addEventListener('pointerdown', (event) => {
+        const tile = event.target.closest('[data-slide]');
+        if (!tile || event.button !== 0 || !event.isPrimary) return;
+        const front = state.deck.slides[Number(tile.dataset.slide)];
+        const ids = selected.has(front.id) ? selected : new Set([front.id]);
+        trackSlideDrag(
+          event,
+          host,
+          () => dragPreview(event, tile, front, ids),
+          (target) => drop(ids, target)
+        );
       });
-      for (let i = cards.length - 1; i >= 0; i--) {
-        const card = el('div', 'drag-card');
-        Object.assign(card.style, {
-          width: width + 'px',
-          height: height + 'px',
-          left: i * 5 + 'px',
-          top: i * 5 + 'px',
-        });
-        prepareSlide?.(cards[i]);
-        const content = scene(cards[i], deck, assets, false, false, numbers);
-        content.style.transform = `scale(${width / deck.w})`;
-        card.append(content);
-        preview.append(card);
-      }
-      if (ids.length > 1) {
-        const count = el('span', 'drag-count');
-        count.textContent = ids.length;
-        preview.append(count);
-      }
-      document.body.append(preview);
-      event.dataTransfer.setDragImage(
-        preview,
-        Math.max(
-          0,
-          Math.min(width, ((event.clientX - rect.left) * width) / rect.width)
-        ),
-        Math.max(
-          0,
-          Math.min(height, ((event.clientY - rect.top) * height) / rect.height)
-        )
-      );
-      requestAnimationFrame(() => preview.remove());
     },
     toggleSection(id) {
       layout = null;

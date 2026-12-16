@@ -2,6 +2,7 @@ import { createElement, Pipette, X } from 'lucide';
 import { nativeMac } from './platform.js';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  cssColor,
   hsvFromRgb,
   rgbFromHsv,
   hslFromHsv,
@@ -26,28 +27,6 @@ function recentColors() {
   } catch {
     return [];
   }
-}
-function cssColor(value) {
-  if (
-    !value.trim() ||
-    !CSS.supports('color', value) ||
-    /var\(|currentcolor|inherit|initial|unset|revert/i.test(value)
-  )
-    return null;
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  ctx.fillStyle = value;
-  const normalized = ctx.fillStyle;
-  if (normalized.startsWith('#')) return parseHex(normalized);
-  const match = normalized.match(
-    /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/
-  );
-  if (match)
-    return { rgb: match.slice(1, 4).map(Number), alpha: Number(match[4] ?? 1) };
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-  return { rgb: [r, g, b], alpha: a / 255 };
 }
 
 export function chooseColor(

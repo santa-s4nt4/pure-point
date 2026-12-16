@@ -175,9 +175,22 @@ export function objectClipboard({
     if (data.images.length || text)
       await insertExternal({ images: data.images, text }, slide);
   }
+  function pasteNative(event) {
+    event.preventDefault();
+    const slide = destination();
+    readCanvasClipboard().then((data) => place(data, slide)).catch(onError);
+  }
   function paste(event) {
     if (!available(document.activeElement)) return;
+    if (nativeMac && event.isTrusted) return pasteNative(event);
     const data = event.clipboardData;
+    const html = data?.getData('text/html');
+    const token = selectionToken({ token: data?.getData(mime), html });
+    if (token && token === clip?.token) {
+      event.preventDefault();
+      place({ token }, destination()).catch(onError);
+      return;
+    }
     // DataTransfer is only readable during the paste event.
     let files = Array.from(data?.files || []);
     if (!files.length && data?.items) {
@@ -186,8 +199,8 @@ export function objectClipboard({
       );
     }
     const transfer = {
-      token: data?.getData(mime),
-      html: data?.getData('text/html'),
+      token,
+      html,
       text: data?.getData('text/plain'),
       images: files.filter((f) => isImage(f.type)),
     };
@@ -197,21 +210,15 @@ export function objectClipboard({
       selectionToken(transfer) ||
       transfer.images.length > 0 ||
       (transfer.text && !hasFiles && !fileUrls);
-    // WebKit hides our native selection type for pictures. Finder can also
-    // advertise a file selection with only a thumbnail visible to WebKit.
-    const readNative =
-      nativeMac &&
-      event.isTrusted &&
-      !selectionToken(transfer) &&
-      (!hasContent || fileUrls || hasFiles);
-    if (!readNative && !hasContent) return;
+    if (!hasContent) return;
     event.preventDefault();
-    const slide = destination();
-    const payload = readNative
-      ? readCanvasClipboard()
-      : Promise.resolve(transfer);
-    payload.then((value) => place(value, slide)).catch(onError);
+    place(transfer, destination()).catch(onError);
   }
+  if (nativeMac) document.addEventListener('keydown', (event) => {
+    if (event.metaKey && !event.shiftKey && !event.altKey && !event.ctrlKey &&
+        event.code === 'KeyV' && !event.defaultPrevented && available(document.activeElement))
+      pasteNative(event);
+  });
   document.addEventListener('copy', copy);
   document.addEventListener('paste', paste);
   return {

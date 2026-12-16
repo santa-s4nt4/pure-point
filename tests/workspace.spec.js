@@ -312,29 +312,45 @@ test('Dragging navigator slides uses a bounded preview of the moving selection',
     await page.locator('.rail [data-action=addSlide]').click();
     await page.locator('dialog [data-layout]').first().click();
   }
-  await slides.nth(0).click();
-  await slides.nth(1).click({ modifiers: ['Shift'] });
-  const previews = await slides.evaluateAll((tiles) =>
-    tiles.map((tile) => {
-      const data = new DataTransfer();
-      let preview;
-      data.setDragImage = (element) => {
-        preview = {
-          cards: element.querySelectorAll('.drag-card > .scene').length,
-          count: element.querySelector('.drag-count')?.textContent,
-          width: element.getBoundingClientRect().width,
-        };
-      };
-      tile.dispatchEvent(
-        new DragEvent('dragstart', { bubbles: true, dataTransfer: data })
-      );
-      return preview;
-    })
+  await page.locator('[data-action=pageNumber]').click();
+  await slides.nth(1).click();
+  await slides.nth(2).click({ modifiers: ['Shift'] });
+  const preview = page.locator('.slide-drag-preview');
+  const board = page.locator('.artboard');
+  const original = await board.boundingBox();
+  const start = await slides.nth(2).locator('.thumb-frame').boundingBox();
+  const end = await slides.first().locator('.thumb-frame').boundingBox();
+  const centerX = start.x + start.width / 2;
+  const dragToFirst = async () => {
+    await page.mouse.move(centerX, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(centerX, end.y + end.height / 2, { steps: 5 });
+  };
+  await dragToFirst();
+  await expect(preview.locator('.slide-page-number')).toHaveText(['2', '3']);
+  await expect(preview.locator('.drag-count')).toHaveText('2');
+  expect((await preview.boundingBox()).width).toBeLessThanOrEqual(165);
+  await expect(page.locator('.drop-target [data-slide]')).toHaveAttribute(
+    'data-slide',
+    '0'
   );
-  expect(previews.map((p) => p.cards)).toEqual([2, 2, 1]);
-  expect(previews[0].count).toBe('2');
-  expect(previews[0].width).toBeLessThanOrEqual(165);
-  await expect(page.locator('.slide-drag-preview')).toHaveCount(0);
+  await page.mouse.move(centerX + 220, end.y + end.height / 2);
+  expect((await preview.boundingBox()).x).toBeGreaterThan(centerX);
+  expect(await board.boundingBox()).toEqual(original);
+  await page.keyboard.press('Escape');
+  await expect(preview).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator('.rail .chosen')).toHaveCount(2);
+  await dragToFirst();
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect(page.locator('#slide-counter')).toHaveText('Slide 2 / 3');
+  await expect(page.locator('.rail .chosen')).toHaveCount(2);
+  await dragToFirst();
+  await expect(preview.locator('.slide-page-number')).toHaveText(['3']);
+  await expect(preview.locator('.drag-count')).toHaveCount(0);
+  await page.mouse.up();
+  await expect(page.locator('#slide-counter')).toHaveText('Slide 3 / 3');
 });
 
 test('Grid rows reach both margins and navigation preserves up-to-date previews', async ({

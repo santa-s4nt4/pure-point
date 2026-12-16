@@ -265,6 +265,7 @@
   min-width: 0;
 }
 .select-slide {
+  -webkit-user-drag: none;
   display: flex;
   flex-direction: row-reverse;
   align-items: flex-start;
@@ -566,6 +567,10 @@
   height: calc(12 * var(--hair));
 }
 
+.dragging-slides,
+.dragging-slides button {
+  cursor: grabbing;
+}
 .slide-drag-preview {
   position: fixed;
   z-index: 50;
