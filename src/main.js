@@ -1046,13 +1046,18 @@ const textActions = {
   aligncenter: 'Align center',
   alignright: 'Align right',
 };
-function textButtons(o) {
+function displayedFace(style) {
+  return platform.resolveTypeface(
+    runFontFor(style.text, style), fonts, style.bold, style.italic
+  );
+}
+function textButtons(o, face) {
   return Object.entries(textActions)
     .map(([key, label]) => {
       const pressed =
         key === 'underline' || key === 'strike'
           ? objectDecoration(o, key)
-          : Boolean(o[key] || 'align' + o.align === key);
+          : Boolean(o[key] || face?.[key] || 'align' + o.align === key);
       return `<button type="button" class="icon-btn${pressed ? ' on' : ''}" data-action="${key}" aria-label="${label}" title="${label}" aria-pressed="${pressed}">${icon(key)}</button>`;
     })
     .join('');
@@ -1074,15 +1079,10 @@ function selectionStylePanels(entries) {
   const text = objects.filter(hasTextFrame).flatMap(textStyles);
   if (text.length) {
     const families = new Set(fonts.map((font) => font.family));
-    const faceFamilies = new Map(
-      fonts.flatMap(({ full, postscript, family }) => [
-        [full, family], [postscript, family],
-      ])
-    );
     const normalizedFonts = text
       .flatMap(({ font, eastAsianFont }) => [font, eastAsianFont])
       .filter(Boolean)
-      .map((name) => families.has(name) ? name : faceFamilies.get(name) || name);
+      .map((name) => platform.resolveTypeface(name, fonts)?.family || name);
     const family = sharedValue(normalizedFonts);
     const choices = [...new Set([...families, ...normalizedFonts])]
       .map((name) => `<option value="${esc(name)}"${name === family ? ' selected' : ''}>${esc(name)}</option>`)
@@ -1206,23 +1206,14 @@ function properties() {
     html += shapePanel(o, { section, field });
     if (hasTextFrame(o)) {
       const displayedFont = runFontFor(o.text, o);
-      const families = [...new Set(fonts.map((f) => f.family))],
-        face = fonts.find(
-          (f) => f.full === displayedFont || f.postscript === displayedFont
-        ),
-        family = families.includes(displayedFont)
-          ? displayedFont
-          : face?.family || displayedFont;
+      const families = [...new Set(fonts.map((f) => f.family))];
+      const face = displayedFace(o);
+      const family = face?.family || displayedFont;
       if (!families.includes(family)) families.unshift(family);
-      const members = fonts.filter((f) => f.family === family),
-        style =
-          face?.family === family
-            ? face.style
-            : (
-                members.find((f) =>
-                  /^(regular|roman|normal|book|W3)$/i.test(f.style)
-                ) || members[0]
-              )?.style || 'Regular';
+      const members = fonts.filter((f) => f.family === family);
+      const styles = members.map((member) =>
+        `<option value="${esc(member.postscript)}"${member === face ? ' selected' : ''}>${esc(member.style)}</option>`
+      ).join('');
       const lineHeight = o.lineHeight || 1;
       const custom =
         typeof lineHeight === 'string'
@@ -1251,7 +1242,7 @@ function properties() {
         '</select></label>';
       html += section(
         'Text',
-        `<div class="form-grid"><label class="field wide">Font family<select data-font="family" aria-label="Font family">${families.map((f) => `<option${f === family ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label><label class="field">Style<select data-font="face" aria-label="Style">${members.map((f) => `<option value="${esc(f.full)}"${f.style === style ? ' selected' : ''}>${esc(f.style)}</option>`).join('')}</select></label>${field('Size (pt)', 'size', o.size, 1, 4000)}${field('Letter spacing (pt)', 'letterSpacing', o.letterSpacing || 0, -40, 40)}${lineSelect}</div><div class="segmented">${textButtons(o)}</div>${swatch('Text color', o.color, 'color')}`
+        `<div class="form-grid"><label class="field wide">Font family<select data-font="family" aria-label="Font family">${families.map((f) => `<option${f === family ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label><label class="field">Style<select data-font="face" aria-label="Style">${styles}</select></label>${field('Size (pt)', 'size', o.size, 1, 4000)}${field('Letter spacing (pt)', 'letterSpacing', o.letterSpacing || 0, -40, 40)}${lineSelect}</div><div class="segmented">${textButtons(o, face)}</div>${swatch('Text color', o.color, 'color')}`
       );
     }
     if (fillable(o))
@@ -1295,6 +1286,36 @@ function updateGrid(key, value) {
   renderBoard();
   properties();
 }
+function styleChange(style, key, value) {
+  if (key === 'font')
+    return { font: value, eastAsianFont: value, fontCharset: '', eastAsianCharset: '' };
+  if (key !== 'face' && key !== 'bold' && key !== 'italic') return { [key]: value };
+  const choice = key === 'face' ? value : null;
+  const changes = choice
+    ? { bold: Boolean(choice.bold), italic: Boolean(choice.italic) }
+    : { [key]: value };
+  const standard = choice && platform.resolveTypeface(
+    choice.family, fonts, changes.bold, changes.italic
+  );
+  for (const slot of ['font', 'eastAsianFont']) {
+    const name = style[slot];
+    const face = platform.resolveTypeface(name, fonts);
+    if (!face) continue;
+    if (choice) {
+      changes[slot] = choice.family === face.family && choice !== standard
+        ? choice.full
+        : face.family;
+    } else if (name !== face.family) {
+      const other = key === 'bold' ? 'italic' : 'bold';
+      const normal = platform.resolveTypeface(face.family, fonts, face.bold, face.italic);
+      if (normal === face || (face[key] && !value)) {
+        changes[slot] = face.family;
+        if (face[other]) changes[other] = true;
+      }
+    }
+  }
+  return changes;
+}
 function updateObject(key, value, acrossSelection = false) {
   const selectedObject = selected();
   const entries = selectedEntries();
@@ -1305,6 +1326,7 @@ function updateObject(key, value, acrossSelection = false) {
       : [];
   const runStyle = [
     'font',
+    'face',
     'size',
     'color',
     'bold',
@@ -1314,29 +1336,26 @@ function updateObject(key, value, acrossSelection = false) {
     'letterSpacing',
   ].includes(key);
   const paragraphStyle = key === 'align' || key === 'lineHeight';
-  const differs = (style) =>
-    style[key] !== value ||
-    (key === 'font' && style.eastAsianFont && style.eastAsianFont !== value);
-  const targets = objects.filter((o) =>
-    o[key] !== value ||
-    (runStyle && textStyles(o).some(differs)) ||
-    (paragraphStyle && o.paragraphs?.some((p) => p[key] !== value))
+  const differs = (style) => Object.entries(styleChange(style, key, value))
+    .some(([property, next]) => style[property] !== next);
+  const targets = objects.filter((o) => runStyle
+    ? textStyles(o).some(differs)
+    : o[key] !== value || (paragraphStyle && o.paragraphs?.some((p) => p[key] !== value))
   );
   if (!targets.length) return;
   function apply(o) {
     const fit = o.autoWidth &&
-      ['font', 'size', 'bold', 'italic', 'letterSpacing', 'lineHeight'].includes(key);
+      ['font', 'face', 'size', 'bold', 'italic', 'letterSpacing', 'lineHeight'].includes(key);
     // Imported AutoFit frames can include additional authored space.
     const original = fit && o.source != null ? measureTextBox(o) : null;
-    o[key] = value;
+    if (runStyle) {
+      for (const style of textStyles(o))
+        Object.assign(style, styleChange(style, key, value));
+    } else o[key] = value;
     if (o.kind === 'callout') {
       if (key === 'cornerRadius') o.calloutShape = value ? 'roundRect' : 'rect';
       if (key === 'calloutShape' && value === 'rect' && o.cornerRadius > 0)
         o.calloutShape = 'roundRect';
-    }
-    if (key === 'font') {
-      o.eastAsianFont = value;
-      o.fontCharset = o.eastAsianCharset = '';
     }
     if (o.autoWidth && (key === 'w' || key === 'h')) o.autoWidth = false;
     if (
@@ -1344,17 +1363,8 @@ function updateObject(key, value, acrossSelection = false) {
       !o.stroke
     )
       o.stroke = '#222521';
-    for (const p of o.paragraphs || []) {
-      if (paragraphStyle) p[key] = value;
-      if (runStyle)
-        for (const style of [p.base, ...p.runs]) {
-          style[key] = value;
-          if (key === 'font') {
-            style.eastAsianFont = value;
-            style.fontCharset = style.eastAsianCharset = '';
-          }
-        }
-    }
+    if (paragraphStyle)
+      for (const paragraph of o.paragraphs || []) paragraph[key] = value;
     if (fit) {
       const { w, h } = measureTextBox(o);
       Object.assign(o, textFrameBounds(
@@ -2570,7 +2580,10 @@ async function execute(id, button) {
     return;
   }
   if (!selected()) return;
-  if (id === 'bold' || id === 'italic') updateObject(id, !selected()[id]);
+  if (id === 'bold' || id === 'italic') {
+    const object = selected();
+    updateObject(id, !(object[id] || displayedFace(object)?.[id]));
+  }
   if (id === 'underline' || id === 'strike') {
     const active = objectDecoration(selected(), id);
     updateObject(
@@ -2754,7 +2767,10 @@ document.addEventListener('change', (e) => {
       active().bg = input.value;
     });
   } else if (color) updateObject(color, input.value);
-  if (font && input.value) updateObject('font', input.value, font === 'selection');
+  if (font === 'face') {
+    const face = fonts.find((item) => item.postscript === input.value);
+    if (face) updateObject('face', face);
+  } else if (font && input.value) updateObject('font', input.value, font === 'selection');
 });
 const coordinates = (e) => {
   const r = $('.artboard').getBoundingClientRect();

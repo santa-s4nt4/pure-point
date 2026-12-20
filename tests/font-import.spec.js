@@ -201,8 +201,16 @@ test('Office family aliases resolve by weight while exact face names retain thei
       },
       {
         family: 'Yu Gothic',
+        full: 'Yu Gothic Condensed',
+        postscript: 'YuGothic-Condensed',
+        style: 'Condensed',
+        weight: 0,
+      },
+      {
+        family: 'Yu Gothic',
         full: 'Yu Gothic Regular',
         postscript: 'YuGothic-Regular',
+        style: 'Regular',
         aliases: ['游ゴシック'],
         weight: 0,
       },
@@ -220,6 +228,9 @@ test('Office family aliases resolve by weight while exact face names retain thei
     return [
       choose('游ゴシック'),
       choose('游ゴシック', true),
+      choose('Yu Gothic'),
+      choose('Yu Gothic Regular', true),
+      choose('YuGothic-Condensed'),
       choose('yu gothic light'),
       choose('YuGothic-Light'),
       choose('Unavailable face') ?? null,
@@ -229,6 +240,9 @@ test('Office family aliases resolve by weight while exact face names retain thei
   expect(resolved).toEqual([
     'YuGothic-Regular',
     'YuGothic-Bold',
+    'YuGothic-Regular',
+    'YuGothic-Bold',
+    'YuGothic-Condensed',
     'YuGothic-Light',
     'YuGothic-Light',
     null,

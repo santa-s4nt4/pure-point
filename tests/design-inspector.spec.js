@@ -2,6 +2,92 @@ import { test, expect } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import { openFileWindow } from './document-window.js';
 
+test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', async ({ page }) => {
+  await page.goto('/');
+  const parts = await page.evaluate(async () => {
+    const { blankDeck, textItem } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const deck = blankDeck();
+    const object = textItem('主な機能Web', 80, 80, 360, 80, 32, {
+      font: 'Arial', eastAsianFont: '游ゴシック', bold: true,
+    });
+    const base = { ...object };
+    object.paragraphs = [{
+      base,
+      runs: [{ ...base, text: '主な機能' }, { ...base, text: 'Web', italic: true }],
+    }];
+    deck.slides[0].items.push(object);
+    return exportDeck(deck);
+  });
+  await page.addInitScript((parts) => {
+    window.isTauri = true;
+    const faces = [
+      { family: 'Arial', full: 'Arial', style: 'Regular', postscript: 'ArialMT' },
+      { family: 'Arial', full: 'Arial Bold', style: 'Bold', bold: true, postscript: 'Arial-BoldMT' },
+      ...['Regular', 'Medium', 'Bold'].map((style) => ({
+        family: 'Yu Gothic', full: 'Yu Gothic ' + style, postscript: 'YuGothic-' + style,
+        style, aliases: ['游ゴシック'], bold: style === 'Bold', weight: style === 'Medium' ? 0.2 : 0,
+      })),
+    ];
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback: () => 1,
+      async invoke(command, args) {
+        if (command === 'system_fonts') return faces;
+        if (command === 'open_document') return { path: 'styles.pptx', parts };
+        if (command === 'save_document') {
+          Object.assign(parts.xml, args.changes.xml);
+          window.savedParts = parts;
+          return 'styles.pptx';
+        }
+      },
+    };
+  }, parts);
+  await page.reload();
+  await expect(page.locator('#status')).toHaveText('Saved');
+  const text = page.locator('.artboard .item-text');
+  const style = page.getByLabel('Style', { exact: true });
+  const bold = page.getByRole('button', { name: 'Bold', exact: true });
+  await text.dblclick();
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  await style.selectOption({ label: 'Regular' });
+  await expect(bold).toHaveAttribute('aria-pressed', 'false');
+  await expect(text).toHaveCSS('font-weight', '400');
+  const runs = text.locator('span[data-run-index]');
+  await expect(runs).toHaveCount(2);
+  for (const run of await runs.all()) {
+    await expect(run).toHaveCSS('font-weight', '400');
+    await expect(run).toHaveCSS('font-style', 'normal');
+  }
+  await expect(text.getByText('Web', { exact: true })).toHaveCSS('font-family', /Arial/);
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await page.locator('.p-menu').click();
+  await page.locator('.menu [data-action=undo]').click();
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  await expect(bold).toHaveAttribute('aria-pressed', 'true');
+  await style.selectOption({ label: 'Medium' });
+  await expect(style.locator('option:checked')).toHaveText('Medium');
+  await style.selectOption({ label: 'Bold' });
+  await bold.click();
+  await expect(style.locator('option:checked')).toHaveText('Regular');
+  await expect(text).toHaveCSS('font-weight', '400');
+  await page.locator('.p-menu').click();
+  await page.locator('[data-action=save]').click();
+  await expect(page.locator('#status')).toHaveText('Saved');
+  const saved = await page.evaluate(async () => {
+    const { importDeck } = await import('/src/import.js');
+    const { base, runs } = importDeck(window.savedParts).deck.slides[0].items[0].paragraphs[0];
+    return {
+      base: [base.bold, base.italic],
+      runs: runs.map(({ font, eastAsianFont, bold, italic }) =>
+        [font, eastAsianFont, bold, italic]
+      ),
+    };
+  });
+  expect(saved.base).toEqual([false, false]);
+  expect(saved.runs).toEqual(Array(2).fill(['Arial', 'Yu Gothic', false, false]));
+});
+
 test('Point text fits font size changes until its frame is manually resized', async ({ page }, info) => {
   await page.goto('/');
   const board = page.locator('.artboard');

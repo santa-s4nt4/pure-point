@@ -181,6 +181,32 @@ try {
   await fontSize.fill('29');
   await fontSize.press('Enter');
   await expect(projected.getByText('Another size', { exact: true })).toHaveCSS('font-size', '29px');
+  const sample = artboard.getByText('Another size', { exact: true });
+  const style = page.getByLabel('Style', { exact: true });
+  const bold = page.getByRole('button', { name: 'Bold', exact: true });
+  await page.getByLabel('Font family', { exact: true }).selectOption({ label: 'Arial' });
+  for (const via of ['Style', 'Bold button']) {
+    for (const label of ['Bold', 'Regular']) {
+      const weight = label === 'Bold' ? '700' : '400';
+      if (via === 'Style') await style.selectOption({ label });
+      else await bold.click();
+      await expect(style.locator('option:checked')).toHaveText(label);
+      await expect(bold).toHaveAttribute('aria-pressed', String(label === 'Bold'));
+      await expect(sample).toHaveCSS('font-weight', weight);
+      await expect.poll(() => sample.evaluate(async (node, weight) => {
+        await document.fonts.ready;
+        const css = getComputedStyle(node);
+        const render = (font) => {
+          const ctx = document.createElement('canvas').getContext('2d');
+          ctx.font = font;
+          ctx.fillText(node.textContent, 0, 48);
+          return ctx.canvas.toDataURL();
+        };
+        return render(css.fontStyle + ' ' + css.fontWeight + ' 40px ' + css.fontFamily)
+          === render(weight + ' 40px Arial');
+      }, weight), { message: via + ' should render Arial ' + label }).toBe(true);
+    }
+  }
   await page.locator('.p-menu').focus();
   await page.keyboard.press('Control+a');
   await fontSize.fill('23');

@@ -231,13 +231,31 @@ export function resolveTypeface(name, faces, bold = false, italic = false) {
   }
   const candidates = index.get(fontKey(name));
   if (!candidates) return;
-  const score = (f) =>
-    (Boolean(f.italic) === italic ? 0 : 8) +
-    (Boolean(f.bold) === bold ? 0 : 4) +
-    Math.abs((f.weight || 0) - (bold ? 0.4 : 0));
+  const face = bestMatch(candidates, bold, italic);
+  if ((bold && !face.bold) || (italic && !face.italic)) {
+    const family = index.get(fontKey(face.family));
+    if (family !== candidates &&
+        bestMatch(family, Boolean(face.bold), Boolean(face.italic)) === face)
+      return bestMatch(family, bold || Boolean(face.bold), italic || Boolean(face.italic));
+  }
+  return face;
+}
+function bestMatch(candidates, bold, italic) {
+  const preferred = italic ? (bold ? 'bold italic' : 'italic') : (bold ? 'bold' : 'regular');
   let best;
-  for (const face of candidates)
-    if (!best || score(face) < score(best)) best = face;
+  let bestScore = Infinity;
+  for (const face of candidates) {
+    const score =
+      (Boolean(face.italic) === italic ? 0 : 8) +
+      (Boolean(face.bold) === bold ? 0 : 4) +
+      Math.abs((face.weight || 0) - (bold ? 0.4 : 0));
+    if (score < bestScore ||
+        (score === bestScore && face.style?.toLowerCase() === preferred &&
+          best.style?.toLowerCase() !== preferred)) {
+      best = face;
+      bestScore = score;
+    }
+  }
   return best;
 }
 export async function pdfFontStyles() {
