@@ -37,6 +37,7 @@ import {
   Square,
   Circle,
   Copy,
+  CopyPlus,
   ClipboardPaste,
   Crop,
   FlipHorizontal2,
@@ -97,6 +98,7 @@ import { tableNode } from './table.js';
 import { gridLines } from './grid.js';
 const icons = {
   copy: Copy,
+  duplicate: CopyPlus,
   paste: ClipboardPaste,
   crop: Crop,
   flipHorizontal: FlipHorizontal2,
@@ -245,13 +247,8 @@ export function styleParagraph(line, p, o, index, count) {
     lineHeight: lineBox(p.lineHeight),
   });
 }
-export function itemNode(o, assets, interactive = false, deferImages = false) {
-  const n = el('div', 'item');
-  if (interactive) n.dataset.id = o.id;
-  if (o.kind === 'line') n.classList.add('is-line');
+function positionItem(n, o) {
   const pathShape = o.kind === 'line' || o.kind === 'path';
-  if (o.hidden) n.hidden = true;
-  if (o.locked) n.classList.add('locked-layer');
   Object.assign(n.style, {
     left: o.x + 'px',
     top: o.y + 'px',
@@ -262,6 +259,34 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
     transformOrigin: pathShape ? `${o.w / 2}px ${o.h / 2}px` : 'center',
     transform: `rotate(${o.rotation}deg) scale(${o.flipH ? -1 : 1},${o.flipV ? -1 : 1})`,
   });
+}
+function groupTransform(o) {
+  const [x, y, w, h] = o.childBox;
+  return `scale(${o.w / w},${o.h / h}) translate(${-x}px,${-y}px)`;
+}
+function textPadding(o) {
+  const [l, t, r, b] = o.inset;
+  const [dx, dy] = presetTextInset(o);
+  return `${t + dy}px ${r + dx}px ${b + dy}px ${l + dx}px`;
+}
+export function resizeItemNode(n, o) {
+  positionItem(n, o);
+  if (o.kind === 'group') n.firstElementChild.style.transform = groupTransform(o);
+  if (n.firstElementChild?.classList.contains('geometry'))
+    n.firstElementChild.replaceWith(vectorDrawing(o, true));
+  if (hasTextFrame(o)) {
+    const text = n.lastElementChild;
+    text.style.padding = textPadding(o);
+    text.classList.toggle('point-text', !!(o.autoWidth || o.noWrap));
+  }
+}
+export function itemNode(o, assets, interactive = false, deferImages = false) {
+  const n = el('div', 'item');
+  if (interactive) n.dataset.id = o.id;
+  if (o.kind === 'line') n.classList.add('is-line');
+  if (o.hidden) n.hidden = true;
+  if (o.locked) n.classList.add('locked-layer');
+  positionItem(n, o);
   if (o.kind === 'video') {
     n.append(videoNode(o, assets, interactive, deferImages));
   } else if (o.kind === 'image') {
@@ -282,9 +307,8 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
     clip.append(img);
     n.append(clip);
   } else if (o.kind === 'group') {
-    const inner = el('div', 'group-content'),
-      [x, y, w, h] = o.childBox;
-    inner.style.transform = `scale(${o.w / w},${o.h / h}) translate(${-x}px,${-y}px)`;
+    const inner = el('div', 'group-content');
+    inner.style.transform = groupTransform(o);
     o.items.forEach((c) =>
       inner.append(itemNode(c, assets, interactive, deferImages))
     );
@@ -308,10 +332,8 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
       '--minimum-line',
       lineAdvance(o.lineHeight, o.size) + 'px'
     );
-    const [l, t, r, b] = o.inset;
-    const [dx, dy] = presetTextInset(o);
     Object.assign(text.style, {
-      padding: `${t + dy}px ${r + dx}px ${b + dy}px ${l + dx}px`,
+      padding: textPadding(o),
       justifyContent:
         { middle: 'center', bottom: 'flex-end' }[o.valign] || 'flex-start',
       textAlign: o.align,

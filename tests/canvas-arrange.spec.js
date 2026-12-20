@@ -148,6 +148,45 @@ test('Selection edges resize one axis, corners resize both, and the interior mov
   expect(moved.y).toBeCloseTo(before.y + 28, 0);
 });
 
+test('Image and corner handles stay mounted and aligned while dragging beyond the slide', async ({ page }) => {
+  const asset = 'ppt/media/picture.png';
+  const image = await readFile(new URL('./fixtures/image.png', import.meta.url));
+  page = await openShapes(page, [
+    ['Image', 180, 35, 120, 90, { kind: 'image', asset }],
+  ], { [asset]: 'data:image/png;base64,' + image.toString('base64') });
+  const art = page.locator('.artboard');
+  const picture = art.locator('.image-clip');
+  const board = await art.boundingBox();
+  await picture.click();
+  await page.keyboard.down('Alt');
+  for (const resize of [true, false]) {
+    const original = await art.evaluateHandle((node) =>
+      [...node.querySelectorAll('.image-clip img, .handle')]
+    );
+    const target = resize ? art.locator('[data-handle=nw]') : picture;
+    const start = await target.boundingBox();
+    const x = start.x + start.width / 2, y = start.y + start.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const dy = resize ? board.y - y - 36 : 65;
+    await page.mouse.move(x + dy * 4 / 3, y + dy, { steps: 12 });
+    expect(await original.evaluate((nodes) => nodes.filter((n) => n.isConnected).length)).toBe(5);
+    await original.dispose();
+    const frame = await picture.boundingBox();
+    if (resize) expect(frame.y).toBeLessThan(board.y - 30);
+    else expect(frame.y).toBeGreaterThan(board.y + 20);
+    for (const edge of ['nw', 'ne', 'sw', 'se']) {
+      const corner = await art.locator(`[data-handle=${edge}]`).boundingBox();
+      const left = frame.x + (edge.includes('e') ? frame.width : 0);
+      const top = frame.y + (edge.includes('s') ? frame.height : 0);
+      expect(Math.abs(corner.x + corner.width / 2 - left)).toBeLessThan(2);
+      expect(Math.abs(corner.y + corner.height / 2 - top)).toBeLessThan(2);
+    }
+    await page.mouse.up();
+  }
+  await page.keyboard.up('Alt');
+});
+
 test('A grouped image is selected by the first double-click and cropped by the next', async ({ page }) => {
   const asset = 'ppt/media/picture.png';
   const image = await readFile(new URL('./fixtures/image.png', import.meta.url));

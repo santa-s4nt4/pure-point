@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 
-test('Mac slide paste uses the editable selection while its PNG is still pending', async ({ page }) => {
+test('Mac slide paste skips PNG rendering and only the current external request or close renders it once', async ({ page }) => {
   await page.route('**/pending-image', route => route.fulfill({
     contentType: 'text/html', body: '<!doctype html><textarea></textarea>',
   }));
@@ -13,33 +13,59 @@ test('Mac slide paste uses the editable selection while its PNG is still pending
   const result = await page.evaluate(async () => {
     Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
     window.isTauri = true;
-    let token;
+    let token, renders = 0, writes = 0, selected = true;
+    const channels = [];
     window.__TAURI_INTERNALS__ = {
+      transformCallback() { return channels.length + 1; },
       async invoke(command, args) {
         if (command === 'store_selection') token = args.token;
         if (command === 'read_canvas_clipboard') return { token, images: [] };
+        if (command === 'promise_canvas_image') {
+          channels.push(args.request);
+          return args.token === token;
+        }
+        if (command === 'write_canvas_image') writes++;
+        if (command === 'canvas_image_pending') return args.token === token;
       },
     };
     const { objectClipboard } = await import('/src/object-clipboard.js');
     const slides = [];
-    objectClipboard({
+    const clipboard = objectClipboard({
       available: target => target === document.body,
       destination: () => document.body,
-      capture: () => ({ slides: ['cover'], text: 'Cover' }),
+      capture: () => selected && ({ slides: ['cover'], text: 'Cover' }),
       insert: copy => slides.push(...copy.slides),
-      image: () => new Promise(() => {}),
+      prepareImage: () => async () => { renders++; return {}; },
       onError: error => { throw error; },
     });
-    document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: new DataTransfer() }));
+    const copy = async () => {
+      document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: new DataTransfer() }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await copy();
     const paste = () => document.dispatchEvent(new KeyboardEvent('keydown', {
       code: 'KeyV', metaKey: true, cancelable: true,
     }));
     const canvasDefault = paste();
     await new Promise(resolve => setTimeout(resolve, 0));
+    const afterPaste = renders;
+    await copy();
+    await channels[0].onmessage();
+    const afterStaleRequest = renders;
+    selected = false;
+    await copy();
+    selected = true;
+    await Promise.all([channels[1].onmessage(), channels[1].onmessage()]);
+    const afterExternal = renders;
+    await copy();
+    await clipboard.dispose();
     document.querySelector('textarea').focus();
-    return { slides, canvasDefault, textDefault: paste() };
+    return { slides, canvasDefault, textDefault: paste(), afterPaste, afterStaleRequest, afterExternal, renders, writes };
   });
-  expect(result).toEqual({ slides: ['cover'], canvasDefault: false, textDefault: true });
+  expect(result).toEqual({
+    slides: ['cover'], canvasDefault: false, textDefault: true,
+    afterPaste: 0, afterStaleRequest: 0, afterExternal: 1, renders: 2, writes: 2,
+  });
 });
 
 test('AppKit paste reads the photo, text and background from a copied deck', async ({ page }, info) => {
@@ -56,7 +82,7 @@ test('AppKit paste reads the photo, text and background from a copied deck', asy
   await page.goto('/clipboard-test');
   const frame = await page.evaluate(async () => {
     window.isTauri = true;
-    const { clipboardImage } = await import('/src/clipboard-image.js');
+    const { prepareClipboardImage } = await import('/src/clipboard-image.js');
     const { slide, shape, textItem } = await import('/src/model.js');
     const asset = 'ppt/media/photograph.png';
     const cover = slide('Cover', '#102030', [
@@ -68,7 +94,15 @@ test('AppKit paste reads the photo, text and background from a copied deck', asy
       token: 'fixture', mime: 'image/png',
       url: new URL('/tests/fixtures/clipboard-colors.png', location.origin).href,
     } };
-    return clipboardImage({ slides, media: { assets } }, { w: 160, h: 100, slides });
+    const deck = { w: 160, h: 100, slides, showPageNumbers: true };
+    const render = prepareClipboardImage({ slides: [...slides], media: { assets } }, deck);
+    deck.w = deck.h = 400;
+    deck.slides.reverse();
+    const frame = await render();
+    const doc = new DOMParser().parseFromString(frame.html, 'text/html');
+    const numbers = [...doc.querySelectorAll('.slide-page-number')].map(node => node.textContent);
+    if (numbers.join(',') !== '1,2') throw Error('Lost copy-time page numbers');
+    return frame;
   });
   const input = info.outputPath('frame.json');
   const png = info.outputPath('pasted.png');

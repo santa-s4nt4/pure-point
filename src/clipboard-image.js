@@ -1,7 +1,8 @@
 import { layerEntries, selectionBounds } from './layers.js';
 import { designUnit } from './model.js';
 import { pageNumbers } from './page-numbers.js';
-import { nativeMac, pdfFontStyles } from './platform.js';
+import { nativeMac, pdfFontStyles, toData } from './platform.js';
+import { loadSlideFonts } from './slide-fonts.js';
 import { renderDocument } from './document.js';
 import { itemNode, scene } from './view.js';
 import sceneStyles from './style.css?inline';
@@ -28,7 +29,16 @@ function renderScale(w, h, desired) {
   return Math.min(desired, 16384 / w, 16384 / h, Math.sqrt(16777216 / (w * h)));
 }
 
-async function embedImage(img) {
+function encodePNG(bitmap) {
+  return new Promise((resolve, reject) => {
+    bitmap.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(Error('Could not render the clipboard image.'));
+    }, 'image/png');
+  });
+}
+
+async function imageSource(img) {
   if (!img.dataset.printSrc) throw Error('The image source is missing.');
   const source = new Image();
   source.crossOrigin = 'anonymous';
@@ -40,11 +50,8 @@ async function embedImage(img) {
     source.src = img.dataset.fallbackSrc;
     await source.decode();
   }
-  // The SVG owns a fresh HTML image. WebKit's asynchronous decoder can leave
-  // photos unpainted when drawing its first frame, even after the SVG decodes.
-  img.decoding = 'sync';
-  if (source.src.startsWith('data:')) img.src = source.src;
-  else {
+  let src = source.src;
+  if (!src.startsWith('data:')) {
     // The native media server permits cross-origin image drawing. Inline its
     // pixels because an SVG loaded as an image cannot request nested resources.
     const w = source.naturalWidth;
@@ -52,21 +59,30 @@ async function embedImage(img) {
     const scale = renderScale(w, h, 1);
     const bitmap = canvas(w * scale, h * scale);
     bitmap.getContext('2d').drawImage(source, 0, 0, bitmap.width, bitmap.height);
-    img.src = bitmap.toDataURL();
+    src = await toData(await encodePNG(bitmap));
   }
-  delete img.dataset.printSrc;
-  delete img.dataset.fallbackSrc;
-  return source;
+  return { src, width: source.naturalWidth, height: source.naturalHeight };
 }
 
 async function rasterize(content, width, height, singlePicture) {
   const slide = Boolean(content.querySelector('.scene'));
   const images = [...content.querySelectorAll('.image-clip img, img[data-print-src]')];
+  const previews = new Map();
   const [fonts, sources] = await Promise.all([
     content.querySelector('.item-text, .ppt-table') ? pdfFontStyles() : '',
     Promise.all(images.map(async (img) => {
       try {
-        return await embedImage(img);
+        // Repeated masters and logos share the same decode and PNG conversion.
+        const key = img.dataset.fallbackSrc
+          ? img.dataset.printSrc + '\n' + img.dataset.fallbackSrc
+          : img.dataset.printSrc;
+        if (!previews.has(key)) previews.set(key, imageSource(img));
+        const source = await previews.get(key);
+        img.decoding = 'sync';
+        img.src = source.src;
+        delete img.dataset.printSrc;
+        delete img.dataset.fallbackSrc;
+        return source;
       } catch (cause) {
         if (!slide)
           throw Error('Could not copy the selected picture. Its image data is missing or unreadable.', { cause });
@@ -81,8 +97,8 @@ async function rasterize(content, width, height, singlePicture) {
   if (singlePicture && sources.length === 1) {
     const [l, t, r, b] = singlePicture.crop || [0, 0, 0, 0];
     resolution = Math.max(
-      sources[0].naturalWidth * (1 - l - r) / singlePicture.w,
-      sources[0].naturalHeight * (1 - t - b) / singlePicture.h
+      sources[0].width * (1 - l - r) / singlePicture.w,
+      sources[0].height * (1 - t - b) / singlePicture.h
     );
   }
   const scale = renderScale(width, height, resolution);
@@ -110,27 +126,28 @@ async function rasterize(content, width, height, singlePicture) {
     encodeURIComponent(new XMLSerializer().serializeToString(svg));
   await image.decode();
   bitmap.getContext('2d').drawImage(image, 0, 0);
-  return new Promise((resolve, reject) => {
-    bitmap.toBlob((blob) => {
-      if (blob) resolve(blob);
-      else reject(Error('Could not render the clipboard image.'));
-    });
-  });
+  return encodePNG(bitmap);
 }
 
-export function clipboardImage(copy, deck) {
-  const content = document.createElement('div');
+export function prepareClipboardImage(copy, deck, fonts = []) {
   const assets = copy.media.assets;
   if (copy.slides?.length) {
+    // Keep the copy-time geometry and numbering even if the source window
+    // switches documents before another application requests the picture.
+    const size = { w: deck.w, h: deck.h };
     const numbers = pageNumbers(deck);
-    for (const slide of copy.slides) {
-      const paper = scene(slide, deck, assets, false, true, numbers);
-      paper.style.position = 'relative';
-      content.append(paper);
-    }
-    if (nativeMac)
-      return nativeImageDocument([...content.children], deck.w, deck.h, assets);
-    return rasterize(content, deck.w, deck.h * copy.slides.length);
+    return () => {
+      const content = document.createElement('div');
+      for (const slide of copy.slides) {
+        loadSlideFonts(slide, fonts, numbers.has(slide.id));
+        const paper = scene(slide, size, assets, false, true, numbers);
+        paper.style.position = 'relative';
+        content.append(paper);
+      }
+      if (nativeMac)
+        return nativeImageDocument([...content.children], size.w, size.h, assets);
+      return rasterize(content, size.w, size.h * copy.slides.length);
+    };
   }
   const entries = [...layerEntries(copy.items || []).values()];
   const pictures = entries.filter(({ hidden, object }) => !hidden && !object.items);
@@ -138,6 +155,7 @@ export function clipboardImage(copy, deck) {
     return;
   const { x, y, w, h } = selectionBounds(pictures);
   if (!(w > 0 && h > 0)) return;
+  const content = document.createElement('div');
   content.style.position = 'relative';
   for (const item of copy.items) {
     const local = { ...item, x: item.x - x, y: item.y - y };
@@ -147,26 +165,27 @@ export function clipboardImage(copy, deck) {
   const single = copy.items.length === 1 && first.kind === 'image' && first;
   if (nativeMac) {
     content.dataset.requirePictures = '';
-    return nativeImageDocument([content], w, h, assets, single);
+    const resolution = pictureResolution(content, single);
+    return () => nativeImageDocument([content], w, h, assets, resolution);
   }
-  return rasterize(content, w, h, single);
+  return () => rasterize(content, w, h, single);
 }
 
-async function nativeImageDocument(pages, width, height, assets, picture) {
-  let resolution = designUnit;
-  if (picture) {
-    const source = pages[0].querySelector('img')?.dataset;
-    const visible = Array.from(document.images).find((img) =>
-      img.naturalWidth && [source?.printSrc, source?.fallbackSrc].includes(img.currentSrc)
-    );
-    if (visible) {
-      const [l, t, r, b] = picture.crop || [0, 0, 0, 0];
-      resolution = Math.max(
-        visible.naturalWidth * (1 - l - r) / picture.w,
-        visible.naturalHeight * (1 - t - b) / picture.h
-      );
-    }
-  }
+function pictureResolution(content, picture) {
+  if (!picture) return designUnit;
+  const source = content.querySelector('img')?.dataset;
+  const visible = Array.from(document.images).find((img) =>
+    img.naturalWidth && [source?.printSrc, source?.fallbackSrc].includes(img.currentSrc)
+  );
+  if (!visible) return designUnit;
+  const [l, t, r, b] = picture.crop || [0, 0, 0, 0];
+  return Math.max(
+    visible.naturalWidth * (1 - l - r) / picture.w,
+    visible.naturalHeight * (1 - t - b) / picture.h
+  );
+}
+
+async function nativeImageDocument(pages, width, height, assets, resolution = designUnit) {
   const count = pages.length;
   const scale = renderScale(width, height * count, resolution);
   const css = `

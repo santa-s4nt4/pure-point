@@ -286,6 +286,7 @@ export function createMediaEditor({
   change,
   fail,
   isBusy,
+  prepareDrop,
 }) {
   const stillActive = (deck, slide) =>
     deck === getDeck() && slide === getSlide();
@@ -345,64 +346,95 @@ export function createMediaEditor({
     });
   }
   function bind(stage) {
+    const artboard = stage.querySelector('.artboard');
     let hover;
     const clear = () => {
       hover?.classList.remove('media-drop-target');
       hover = null;
     };
-    const supports = (e) =>
-      [...e.dataTransfer.types].some((t) =>
-        ['Files', 'text/uri-list', 'text/plain'].includes(t)
-      );
-    stage.addEventListener('dragover', (e) => {
-      if (isBusy() || !supports(e) || !e.target.closest('.artboard')) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'copy';
-      clear();
-      if (sourceAt(e.target)) {
-        hover = e.target.closest('[data-id]');
-        hover.classList.add('media-drop-target');
-      }
-    });
-    stage.addEventListener('dragleave', (e) => {
-      if (!stage.contains(e.relatedTarget)) clear();
-    });
-    stage.addEventListener('drop', async (e) => {
-      clear();
-      if (isBusy() || !supports(e) || !e.target.closest('.artboard')) return;
+    async function handleDrop(e) {
+      const transfer = e.dataTransfer;
+      if (!transfer) return;
+      const onSlide = e.target.closest?.('.artboard') === artboard;
+      const types = [...transfer.types];
+      const hasFiles =
+        types.includes('Files') ||
+        transfer.files.length ||
+        Array.from(transfer.items || []).some((item) => item.kind === 'file');
+      if (
+        !hasFiles &&
+        !types.includes('text/uri-list') &&
+        !(onSlide && types.includes('text/plain'))
+      )
+        return;
+      // WebKit can navigate the whole window to the file, or insert it into
+      // a contenteditable, if the drop reaches the browser's default action.
       e.preventDefault();
       e.stopPropagation();
-      const deck = getDeck(),
-        slide = getSlide(),
-        target = sourceAt(e.target),
-        file = e.dataTransfer.files[0];
-      const box = stage.querySelector('.artboard').getBoundingClientRect();
-      const at = {
-        x: ((e.clientX - box.left) * deck.w) / box.width,
-        y: ((e.clientY - box.top) * deck.h) / box.height,
-      };
+      clear();
+      if (isBusy()) {
+        transfer.dropEffect = 'none';
+        return;
+      }
+      const target = onSlide && sourceAt(e.target);
+      if (e.type === 'dragover') {
+        transfer.dropEffect = 'copy';
+        if (target) {
+          hover = e.target.closest('[data-id]');
+          hover.classList.add('media-drop-target');
+        }
+        return;
+      }
       try {
-        let data;
-        if (file) {
-          const ext = file.name.split('.').pop().toLowerCase();
-          if (!images[ext] && !videoTypes[ext]) return;
-          data = await (images[ext] ? imageFile(file) : videoFile(file));
-        } else {
-          const raw =
-            e.dataTransfer
+        const files = transfer.files.length
+          ? [...transfer.files]
+          : Array.from(transfer.items || [], (item) =>
+              item.getAsFile()
+            ).filter(Boolean);
+        const ext = (file) => file.name.split('.').pop().toLowerCase();
+        const pictures = files.filter(
+          (file) =>
+            Object.hasOwn(images, ext(file)) ||
+            Object.values(images).includes(file.type)
+        );
+        const movie = files.find((file) => Object.hasOwn(videoTypes, ext(file)));
+        let raw;
+        if (!pictures.length && !movie) {
+          if (!onSlide || hasFiles) return;
+          raw =
+            transfer
               .getData('text/uri-list')
               .split(/\r?\n/)
               .find((line) => line && !line.startsWith('#')) ||
-            e.dataTransfer.getData('text/plain');
+            transfer.getData('text/plain');
           if (!onlineVideo(raw)) return;
-          data = embedVideo(raw);
         }
+        const at = prepareDrop(onSlide ? e : null);
+        const deck = getDeck(),
+          slide = getSlide();
+        if (pictures.length > 1) {
+          const { items, assets } = await readClipboardImages(pictures, deck, at);
+          if (!stillActive(deck, slide)) return;
+          Object.assign(getAssets(), assets);
+          addObject(...items);
+          return;
+        }
+        const data = pictures.length
+          ? await imageFile(pictures[0])
+          : movie
+            ? await videoFile(movie)
+            : embedVideo(raw);
         if (target?.kind === data.kind) replace(target, data, deck, slide);
         else insert(data, deck, slide, at);
       } catch (err) {
         fail(err);
       }
-    });
+    }
+    window.addEventListener('dragover', handleDrop, true);
+    window.addEventListener('drop', handleDrop, true);
+    window.addEventListener('dragleave', (e) => {
+      if (!hover?.contains(e.relatedTarget)) clear();
+    }, true);
   }
   return {
     replaceMedia,

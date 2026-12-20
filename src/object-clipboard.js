@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { uid } from './model.js';
 import { esc } from './xml.js';
 import { releaseClipboardMedia } from './clipboard-media.js';
@@ -45,13 +45,14 @@ export function objectClipboard({
   available,
   destination,
   capture,
-  image,
+  prepareImage,
   insert,
   insertExternal,
   onError,
 }) {
   let clip;
   let pendingImage;
+  let flushImage;
   let copySequence = 0;
   const broker =
     !native && typeof SharedWorker !== 'undefined'
@@ -91,7 +92,6 @@ export function objectClipboard({
     });
   }
   function copy(event) {
-    const sequence = ++copySequence;
     // Chromium can target a previously edited textarea after its selection
     // loses focus. Route clipboard commands using the current focus owner.
     if (!available(document.activeElement) || !event.clipboardData) return;
@@ -108,9 +108,11 @@ export function objectClipboard({
       event.clipboardData.setData('text/html', html);
       event.clipboardData.setData(mime, token);
       event.preventDefault();
+      const sequence = ++copySequence;
       releaseClipboardMedia(clip?.media).catch(onError);
       clip = { ...next, token };
       publish(clip).catch(onError);
+      flushImage = null;
       pendingImage = writeImage(clip, sequence).catch((error) => {
         if (sequence === copySequence) onError(error);
       }).finally(() => {
@@ -122,26 +124,38 @@ export function objectClipboard({
     }
   }
   async function writeImage(copy, sequence) {
-    const rendering = image(copy);
-    if (!rendering) return;
+    const render = prepareImage(copy);
+    if (!render) return;
     const { token } = copy;
     if (nativeMac) {
-      // WebKit commits the copy event's selection marker after this handler
-      // returns. Promise the native PNG before waiting for fonts or rendering.
-      const prepared = new Promise((resolve) => setTimeout(resolve, 0)).then(() =>
-        sequence === copySequence && invoke('promise_canvas_image', { token })
-      );
-      try {
-        const [owned, frame] = await Promise.all([prepared, rendering]);
-        if (owned) await invoke('write_canvas_image', { token, ...frame });
-      } catch (error) {
-        if (await prepared) await invoke('cancel_canvas_image', { token });
-        throw error;
+      // WebKit commits our marker after the copy event returns. Only promise
+      // the PNG here. Internal paste reads the token without requesting it.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (sequence !== copySequence) return;
+      let rendering;
+      async function supplyImage() {
+        try {
+          const frame = sequence === copySequence && await render();
+          if (sequence === copySequence) await invoke('write_canvas_image', { token, ...frame });
+          else await invoke('cancel_canvas_image', { token });
+        } catch (error) {
+          await invoke('cancel_canvas_image', { token });
+          if (sequence === copySequence) onError(error);
+        }
+      }
+      const supply = () => (rendering ??= supplyImage());
+      const request = new Channel(supply);
+      const owned = await invoke('promise_canvas_image', { token, request });
+      if (owned && sequence === copySequence) {
+        flushImage = async () => {
+          if (rendering || await invoke('canvas_image_pending', { token })) await supply();
+        };
       }
       return;
     }
     // Start the write during the copy gesture. Promise-valued representations
     // let us finish rendering after the event, including large slide images.
+    const rendering = Promise.resolve().then(render);
     const html = rendering.then(async (blob) => {
       const src = await toData(blob);
       if (sequence !== copySequence) throw Error('Clipboard selection changed.');
@@ -225,7 +239,13 @@ export function objectClipboard({
   document.addEventListener('copy', copy);
   document.addEventListener('paste', paste);
   return {
-    dispose: () => releaseClipboardMedia(clip?.media),
+    async dispose() {
+      if (nativeMac) {
+        await pendingImage;
+        await flushImage?.();
+      }
+      await releaseClipboardMedia(clip?.media);
+    },
     copy() {
       document.execCommand('copy');
     },

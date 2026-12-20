@@ -280,7 +280,7 @@ test('Slide rasterization under the desktop CSP keeps text, master artwork and r
   }));
   await page.goto('/');
   const result = await page.evaluate(async ({ url, csp }) => {
-    const { clipboardImage } = await import('/src/clipboard-image.js');
+    const { prepareClipboardImage } = await import('/src/clipboard-image.js');
     const { blankDeck, shape, textItem } = await import('/src/model.js');
     const policy = document.createElement('meta');
     policy.httpEquiv = 'Content-Security-Policy';
@@ -305,7 +305,8 @@ test('Slide rasterization under the desktop CSP keeps text, master artwork and r
       bad: 'data:image/png;base64,AAAA',
       photo: { token: 'native-picture', url },
     } };
-    const image = await createImageBitmap(await clipboardImage({ slides: [slide], media }, deck));
+    const render = prepareClipboardImage({ slides: [slide], media }, deck);
+    const image = await createImageBitmap(await render());
     const c = document.createElement('canvas');
     c.width = image.width;
     c.height = image.height;
@@ -322,7 +323,8 @@ test('Slide rasterization under the desktop CSP keeps text, master artwork and r
     const failedPictures = [];
     for (const asset of ['bad', 'missing']) {
       try {
-        await clipboardImage({ items: [{ ...broken, asset }], media }, deck);
+        const renderPicture = prepareClipboardImage({ items: [{ ...broken, asset }], media }, deck);
+        await renderPicture();
       } catch (error) {
         failedPictures.push(error.message);
       }

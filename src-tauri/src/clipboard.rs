@@ -1,12 +1,16 @@
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void, CStr, CString};
 #[cfg(target_os = "macos")]
-use tauri::ipc::Response;
+use tauri::ipc::{Channel, Response};
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn pp_read_canvas_clipboard(stored: *const c_char) -> *mut c_char;
-    fn pp_promise_canvas_image(token: *const c_char) -> bool;
+    fn pp_promise_canvas_image(
+        token: *const c_char,
+        callback: extern "C" fn(*const c_char, bool),
+    ) -> bool;
+    fn pp_canvas_image_pending(token: *const c_char) -> bool;
     fn pp_cancel_canvas_image(token: *const c_char);
     fn pp_copy_rendered_pdf(
         token: *const c_char,
@@ -18,10 +22,73 @@ unsafe extern "C" {
 }
 
 #[cfg(target_os = "macos")]
+struct ImageProvider {
+    token: CString,
+    owner: String,
+    request: Channel<()>,
+}
+
+#[cfg(target_os = "macos")]
+static IMAGE_PROVIDER: std::sync::Mutex<Option<ImageProvider>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+extern "C" fn image_requested(token: *const c_char, requested: bool) {
+    // AppKit passes a borrowed UTF-8 token valid for this call only. Never
+    // let a late callback for a replaced selection start a newer render.
+    let key = unsafe { CStr::from_ptr(token) };
+    let mut provider = IMAGE_PROVIDER.lock().unwrap();
+    let Some(image) = provider
+        .as_ref()
+        .filter(|image| image.token.as_c_str() == key)
+    else {
+        return;
+    };
+    if requested {
+        let channel = image.request.clone();
+        drop(provider);
+        if channel.send(()).is_err() {
+            unsafe { pp_cancel_canvas_image(token) };
+        }
+    } else {
+        provider.take();
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[tauri::command]
-pub fn promise_canvas_image(token: String) -> Result<bool, String> {
+pub fn promise_canvas_image(
+    window: tauri::WebviewWindow,
+    token: String,
+    request: Channel<()>,
+) -> Result<bool, String> {
     let token = CString::new(token).map_err(|_| "Invalid clipboard token.")?;
-    Ok(unsafe { pp_promise_canvas_image(token.as_ptr()) })
+    IMAGE_PROVIDER.lock().unwrap().replace(ImageProvider {
+        token: token.clone(),
+        owner: window.label().to_owned(),
+        request,
+    });
+    let owned = unsafe { pp_promise_canvas_image(token.as_ptr(), image_requested) };
+    if !owned {
+        image_requested(token.as_ptr(), false);
+    }
+    Ok(owned)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn canvas_image_pending(token: String) -> Result<bool, String> {
+    let token = CString::new(token).map_err(|_| "Invalid clipboard token.")?;
+    Ok(unsafe { pp_canvas_image_pending(token.as_ptr()) })
+}
+
+#[cfg(target_os = "macos")]
+pub fn pending_image_owner() -> Option<String> {
+    let (token, owner) = IMAGE_PROVIDER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|image| (image.token.clone(), image.owner.clone()))?;
+    unsafe { pp_canvas_image_pending(token.as_ptr()) }.then_some(owner)
 }
 
 #[cfg(target_os = "macos")]

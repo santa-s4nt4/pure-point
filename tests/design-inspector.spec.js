@@ -2,9 +2,9 @@ import { test, expect } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import { openFileWindow } from './document-window.js';
 
-test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', async ({ page }) => {
+async function openStyledDeck(page, multiple = false) {
   await page.goto('/');
-  const parts = await page.evaluate(async () => {
+  const parts = await page.evaluate(async (multiple) => {
     const { blankDeck, textItem } = await import('/src/model.js');
     const { exportDeck } = await import('/src/export.js');
     const deck = blankDeck();
@@ -17,8 +17,12 @@ test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', 
       runs: [{ ...base, text: '主な機能' }, { ...base, text: 'Web', italic: true }],
     }];
     deck.slides[0].items.push(object);
+    if (multiple)
+      deck.slides[0].items.push(textItem('別の見出し', 80, 200, 360, 80, 24, {
+        font: 'Arial', eastAsianFont: 'Yu Gothic Medium',
+      }));
     return exportDeck(deck);
-  });
+  }, multiple);
   await page.addInitScript((parts) => {
     window.isTauri = true;
     const faces = [
@@ -45,6 +49,10 @@ test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', 
   }, parts);
   await page.reload();
   await expect(page.locator('#status')).toHaveText('Saved');
+}
+
+test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', async ({ page }) => {
+  await openStyledDeck(page);
   const text = page.locator('.artboard .item-text');
   const style = page.getByLabel('Style', { exact: true });
   const bold = page.getByRole('button', { name: 'Bold', exact: true });
@@ -86,6 +94,36 @@ test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', 
   });
   expect(saved.base).toEqual([false, false]);
   expect(saved.runs).toEqual(Array(2).fill(['Arial', 'Yu Gothic', false, false]));
+});
+
+test('Design uses installed faces for multiple text boxes and keeps Japanese and Latin font slots separate', async ({ page }) => {
+  await openStyledDeck(page, true);
+  const boxes = page.locator('.artboard > .scene > [data-id]');
+  await boxes.first().click();
+  await boxes.last().click({ modifiers: ['Shift'] });
+  const style = page.getByLabel('Style', { exact: true });
+  await expect(style.locator('option:checked')).toHaveText('Mixed');
+  await style.selectOption({ label: 'Bold' });
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  for (const box of await boxes.all())
+    await expect(box.locator('.item-text')).toHaveCSS('font-weight', '700');
+  await style.selectOption({ label: 'Regular' });
+  await expect(style.locator('option:checked')).toHaveText('Regular');
+  for (const box of await boxes.all())
+    await expect(box.locator('.item-text')).toHaveCSS('font-weight', '400');
+  await expect(boxes.first().locator('.item-text')).toHaveCSS('font-size', '32px');
+  await expect(boxes.last().locator('.item-text')).toHaveCSS('font-size', '24px');
+  await expect(boxes.first().getByText('Web', { exact: true })).toHaveCSS('font-family', /Arial/);
+  await page.locator('.p-menu').click();
+  await page.locator('[data-action=save]').click();
+  await expect(page.locator('#status')).toHaveText('Saved');
+  const saved = await page.evaluate(async () => {
+    const { importDeck } = await import('/src/import.js');
+    return importDeck(window.savedParts).deck.slides[0].items.flatMap((object) =>
+      object.paragraphs.flatMap((paragraph) => paragraph.runs.map((run) =>
+        [run.font, run.eastAsianFont, run.bold, run.italic])));
+  });
+  expect(saved).toEqual(Array(3).fill(['Arial', 'Yu Gothic', false, false]));
 });
 
 test('Point text fits font size changes until its frame is manually resized', async ({ page }, info) => {
@@ -232,6 +270,26 @@ test('Design applies common text and paint properties to an applicable mixed sel
   await expect(font).toHaveValue('');
   await expect(size).toHaveAttribute('placeholder', 'Mixed');
 
+  const style = page.getByLabel('Style', { exact: true });
+  await expect(style.locator('option:checked')).toHaveText('Mixed');
+  await style.selectOption({ label: 'Bold' });
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  await expect(first).toHaveCSS('font-family', /Arial/);
+  await expect(second).toHaveCSS('font-family', /Times New Roman/);
+  await expect(first).toHaveCSS('font-weight', '700');
+  await expect(first).toHaveCSS('font-style', 'normal');
+  await expect(second).toHaveCSS('font-weight', '700');
+  await expect(unselected).toHaveCSS('font-weight', '400');
+  await style.selectOption({ label: 'Regular' });
+  await expect(style.locator('option:checked')).toHaveText('Regular');
+  await expect(first).toHaveCSS('font-weight', '400');
+  await expect(second).toHaveCSS('font-weight', '400');
+  await page.locator('.p-menu').focus();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(style.locator('option:checked')).toHaveText('Mixed');
+
   await font.selectOption('Georgia');
   await expect(first).toHaveCSS('font-family', /Georgia/);
   await expect(second).toHaveCSS('font-family', /Georgia/);
@@ -250,6 +308,8 @@ test('Design applies common text and paint properties to an applicable mixed sel
   await expect(first).toHaveCSS('font-family', /Georgia/);
   await page.keyboard.press('ControlOrMeta+Shift+z');
   await expect(first).toHaveCSS('font-size', '24px');
+  await style.selectOption({ label: 'Bold Italic' });
+  await expect(style.locator('option:checked')).toHaveText('Bold Italic');
 
   const setColor = async (label, hex) => {
     const swatch = page.getByRole('button', { name: label, exact: true });
@@ -287,6 +347,8 @@ test('Design applies common text and paint properties to an applicable mixed sel
   page = await openFileWindow(page, path);
   const reopened = page.locator('.artboard > .scene > [data-id]');
   await expect(reopened.nth(0).locator('.item-text')).toHaveCSS('font-size', '24px');
+  await expect(reopened.nth(0).locator('.item-text')).toHaveCSS('font-weight', '700');
+  await expect(reopened.nth(1).locator('.item-text')).toHaveCSS('font-style', 'italic');
   await expect(reopened.nth(1).locator('.item-text')).toHaveCSS('font-family', /Georgia/);
   await expect(reopened.nth(1).locator('.geometry [stroke-width]').first()).toHaveAttribute('stroke', '#0A4B8C');
   await expect(reopened.nth(2).locator('.geometry [stroke-width]').first()).toHaveAttribute('stroke-width', '6');

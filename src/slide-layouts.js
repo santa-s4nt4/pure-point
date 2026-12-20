@@ -49,6 +49,7 @@ const layouts = [
       ['obj', 1, 0.06, 0.27, 0.88, 0.65],
     ],
   },
+  { key: 'Blank', label: 'blank', type: 'blank', placeholders: [] },
 ];
 const editableTypes = new Set([
   'title',
@@ -208,7 +209,8 @@ function available(xml, masterPath) {
     .filter((r) => r.type === 'slideLayout' && xml[r.target])
     .map((r) => {
       const doc = parse(xml[r.target]);
-      const ph = children(desc(doc, 'spTree'))
+      const nodes = children(desc(doc, 'spTree'));
+      const ph = nodes
         .filter((n) => desc(n, 'ph'))
         .map((n) => attr(desc(n, 'ph'), 'type', 'obj'))
         .filter((t) => editableTypes.has(t));
@@ -216,12 +218,17 @@ function available(xml, masterPath) {
         path: r.target,
         name: attr(desc(doc, 'cSld'), 'name'),
         type: attr(doc.documentElement, 'type'),
+        empty: nodes.every((node) =>
+          ['nvGrpSpPr', 'grpSpPr', 'extLst'].includes(node.localName) || desc(node, 'ph')
+        ) && !ph.length,
         ph,
       };
     });
 }
-function resolveLayout(xml, masterPath, def, w, h) {
-  const choices = available(xml, masterPath);
+function resolveLayout(xml, masterPath, choices, def, w, h) {
+  if (def.type === 'blank')
+    return choices.find((layout) => layout.type === 'blank' && layout.empty) ||
+      fallback(xml, masterPath, def, w, h);
   const match =
     choices.find((l) => l.name === def.templateName) ||
     choices.find((l) =>
@@ -317,8 +324,9 @@ export function layoutOptions(base, deck, current) {
     relationships(xml, presPath).find((r) => r.type === 'slideMaster')?.target;
   if (!master || !xml[master])
     throw Error('This presentation has no slide master.');
+  const choices = available(xml, master);
   return layouts.map((def) => {
-    const layout = resolveLayout(xml, master, def, deck.w, deck.h);
+    const layout = resolveLayout(xml, master, choices, def, deck.w, deck.h);
     const overlay = { ...xml, ...layout.patch };
     const doc = parse(overlay[layout.path]);
     const shapes = children(desc(doc, 'spTree'))
@@ -343,8 +351,10 @@ export function layoutOptions(base, deck, current) {
     // Derive geometry and typography through the same inheritance path as
     // opening an actual slide, including theme, master and layout defaults.
     const read = (path) => (overlay[path] ? parse(overlay[path]) : undefined);
-    const page = parse(rawSlide('', null, shapes));
-    desc(page, 'bg').remove();
+    const blank = def.type === 'blank';
+    const page = parse(rawSlide('', '#FFFFFF', shapes));
+    if (blank) page.documentElement.setAttribute('showMasterSp', '0');
+    else desc(page, 'bg').remove();
     const s = readSlidePage({
       xml: overlay,
       media: parts.media,
@@ -354,7 +364,8 @@ export function layoutOptions(base, deck, current) {
       rel: [],
       layoutPath: layout.path,
     });
-    s.inheritBackground = s.bg;
+    if (blank) s.hideMasterShapes = true;
+    else s.inheritBackground = s.bg;
     if (layout.patch || !parts.xml[layout.path])
       s.generatedLayout = { key: def.key, master };
     for (const obj of s.items) {

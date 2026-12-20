@@ -3,13 +3,21 @@
 #include <stdbool.h>
 
 int pp_render_pdf(const char *, const char *, double, double, size_t, bool, char *, size_t);
-bool pp_promise_canvas_image(const char *);
+bool pp_promise_canvas_image(const char *, void (*)(const char *, bool));
+bool pp_canvas_image_pending(const char *);
 char *pp_read_canvas_clipboard(const char *);
 bool pp_copy_rendered_pdf(const char *, const char *, size_t, size_t);
 void pp_cancel_canvas_image(const char *);
 
 // Exercise the system pasteboard server without changing the user's clipboard.
 static NSPasteboard *testBoard;
+static void (^renderImage)(void);
+static int requests;
+static void requestImage(const char *token, bool requested) {
+    if (!requested) return;
+    if (!renderImage || ++requests > 1) exit(6);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), renderImage);
+}
 @implementation NSPasteboard (TestClipboard)
 + (NSPasteboard *)pp_testPasteboard { return testBoard; }
 @end
@@ -34,10 +42,11 @@ int main(int argc, char **argv) {
         [testBoard clearContents];
         [testBoard setString:[NSString stringWithFormat:@"<span data-pure-point-clipboard=\"%@\"></span>", token]
                      forType:NSPasteboardTypeHTML];
-        if (!pp_promise_canvas_image(token.UTF8String)) return 3;
+        if (!pp_promise_canvas_image(token.UTF8String, requestImage)) return 3;
         char *selection = pp_read_canvas_clipboard(token.UTF8String);
         if (!selection || !strstr(selection, token.UTF8String)) return 5;
         free(selection);
+        if (requests || !pp_canvas_image_pending(token.UTF8String)) return 7;
 
         NSTask *reader = [NSTask new];
         reader.executableURL = [NSURL fileURLWithPath:@(argv[0])];
@@ -45,11 +54,10 @@ int main(int argc, char **argv) {
         reader.terminationHandler = ^(NSTask *task) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 [testBoard releaseGlobally];
-                exit(task.terminationStatus);
+                exit(requests == 1 && !pp_canvas_image_pending(token.UTF8String) ? task.terminationStatus : 8);
             });
         };
-        if (![reader launchAndReturnError:NULL]) return 4;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        renderImage = ^{
             char error[1024] = {0};
             if (!pp_render_pdf([frame[@"html"] UTF8String], pdf.fileSystemRepresentation,
                     [frame[@"width"] doubleValue], [frame[@"height"] doubleValue],
@@ -59,7 +67,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Clipboard rendering failed. %s\n", error);
                 pp_cancel_canvas_image(token.UTF8String);
             }
-        });
+        };
+        if (![reader launchAndReturnError:NULL]) return 4;
         [NSApp run];
     }
     return 0;

@@ -375,6 +375,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             clipboard::promise_canvas_image,
             #[cfg(target_os = "macos")]
+            clipboard::canvas_image_pending,
+            #[cfg(target_os = "macos")]
             clipboard::cancel_canvas_image,
             clipboard::store_selection,
             clipboard::read_selection,
@@ -461,6 +463,10 @@ fn main() {
                     .iter()
                     .next()
                     .cloned();
+                // Let the source editor finish its promised PNG before a clean
+                // Cmd-Q tears down the webview and its disk-backed media.
+                #[cfg(target_os = "macos")]
+                let label = label.or_else(clipboard::pending_image_owner);
                 if let Some(window) = label.and_then(|l| app.get_webview_window(&l)) {
                     api.prevent_exit();
                     let _ = window.set_focus();

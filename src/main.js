@@ -26,9 +26,9 @@ import {
 } from './arrange.js';
 import { chooseColor, closeColorPicker } from './color-dialog.js';
 import { documentColors } from './paint.js';
-import { captureSlides, pasteSlides } from './slide-clipboard.js';
+import { captureSlides, duplicateSlides, pasteSlides } from './slide-clipboard.js';
 import { objectClipboard } from './object-clipboard.js';
-import { clipboardImage } from './clipboard-image.js';
+import { prepareClipboardImage } from './clipboard-image.js';
 import {
   captureClipboardMedia,
   pasteClipboardMedia,
@@ -89,7 +89,7 @@ import {
   stationaryBounds,
 } from './canvas-arrange.js';
 import './canvas-arrange.css';
-import { el, gridOverlay, icon, itemNode, scene } from './view.js';
+import { el, gridOverlay, icon, itemNode, resizeItemNode, scene } from './view.js';
 import { esc } from './xml.js';
 import * as platform from './platform.js';
 
@@ -712,6 +712,27 @@ function resizeCursor(handle, transform) {
     (octant + 4) % 4
   ];
 }
+function positionSelectionFrame(box, entry, tipHandle) {
+  const o = entry.object;
+  const transform = entry.transform.multiply(shapeTransform(o));
+  Object.assign(box.style, {
+    width: o.w + 'px',
+    height: o.h + 'px',
+    transform: transform.toString(),
+  });
+  if (tipHandle) {
+    const tip = calloutTip(o);
+    const point = transform.transformPoint({
+      x: (tip.x * o.w) / 1000,
+      y: (tip.y * o.h) / 1000,
+    });
+    Object.assign(tipHandle.style, {
+      left: point.x + 'px',
+      top: point.y + 'px',
+    });
+  }
+  return transform;
+}
 function drawSelection() {
   const sc = $('.artboard>.scene');
   if (!sc) return;
@@ -724,42 +745,24 @@ function drawSelection() {
     sc.append(layer);
     return;
   }
-  const frame = (entry) => {
+  for (const entry of entries) {
     const box = el(
       'div',
       entries.length === 1 ? 'select-box' : 'selection-outline'
     );
-    const o = entry.object;
-    Object.assign(box.style, {
-      width: o.w + 'px',
-      height: o.h + 'px',
-      left: '0',
-      top: '0',
-      transformOrigin: '0 0',
-      transform: entry.transform.multiply(shapeTransform(o)).toString(),
-    });
-    return box;
-  };
-  for (const entry of entries) layer.append(frame(entry));
-  if (entries.length === 1) {
-    const box = layer.firstElementChild;
-    const entry = entries[0],
-      o = entry.object;
-    if (o.kind === 'callout' && o.w > 0 && o.h > 0) {
-      const tip = calloutTip(o);
-      const point = entry.transform.multiply(shapeTransform(o)).transformPoint({
-        x: (tip.x * o.w) / 1000,
-        y: (tip.y * o.h) / 1000,
-      });
-      const handle = el('i', 'callout-tip');
-      handle.title = 'Drag callout tip';
-      Object.assign(handle.style, {
-        left: point.x + 'px',
-        top: point.y + 'px',
-      });
-      layer.append(handle);
+    layer.append(box);
+    if (entries.length > 1) {
+      positionSelectionFrame(box, entry);
+      continue;
     }
-    const transform = entry.transform.multiply(shapeTransform(o));
+    const o = entry.object;
+    let tipHandle;
+    if (o.kind === 'callout' && o.w > 0 && o.h > 0) {
+      tipHandle = el('i', 'callout-tip');
+      tipHandle.title = 'Drag callout tip';
+      layer.append(tipHandle);
+    }
+    const transform = positionSelectionFrame(box, entry, tipHandle);
     for (const name of ['n', 's', 'w', 'e']) {
       const edge = el('i', 'resize-edge');
       edge.dataset.handle = name;
@@ -781,7 +784,8 @@ function drawSelection() {
       });
       box.append(h);
     }
-  } else {
+  }
+  if (entries.length > 1) {
     const b = selectionBounds(entries),
       box = el('div', 'select-box selection-union');
     Object.assign(box.style, {
@@ -1065,6 +1069,42 @@ function textButtons(o, face) {
 const sharedValue = (values) =>
   values.every((value) => value === values[0]) ? values[0] : null;
 
+const basicStyles = [
+  { style: 'Regular', bold: false, italic: false },
+  { style: 'Bold', bold: true, italic: false },
+  { style: 'Italic', bold: false, italic: true },
+  { style: 'Bold Italic', bold: true, italic: true },
+];
+
+function selectionStyleField(objects) {
+  const runs = objects.flatMap((object) => object.paragraphs?.length
+    ? object.paragraphs.flatMap((paragraph) =>
+        paragraph.runs.length ? paragraph.runs : [paragraph.base])
+    : [object]);
+  const faces = runs.map(displayedFace);
+  const family = sharedValue(faces.map((face) => face?.family));
+  const members = family ? fonts.filter((face) => face.family === family) : [];
+  const choices = [...members, ...basicStyles.filter((style) =>
+    !members.some((face) => face.style === style.style))];
+  const value = sharedValue(runs.map((run, index) => {
+    const face = faces[index];
+    const bold = Boolean(run.bold || face?.bold);
+    const italic = Boolean(run.italic || face?.italic);
+    if (face && bold === Boolean(face.bold) && italic === Boolean(face.italic)) {
+      if (family) return face.postscript;
+      if (face !== platform.resolveTypeface(face.family, fonts, bold, italic))
+        return null;
+    }
+    return basicStyles.find((style) => style.bold === bold && style.italic === italic).style;
+  }));
+  const options = choices.map((face) => {
+    const id = face.postscript || face.style;
+    return `<option value="${esc(id)}"${face.postscript ? '' : ' data-basic'}${id === value ? ' selected' : ''}>${esc(face.style)}</option>`;
+  }).join('');
+  const mixed = value == null ? '<option value="" disabled selected>Mixed</option>' : '';
+  return `<label class="field">Style<select data-font="face" data-scope="selection" aria-label="Style">${mixed}${options}</select></label>`;
+}
+
 function selectionStylePanels(entries) {
   const objects = styledSelection(entries);
   const paint = (label, key) => {
@@ -1076,7 +1116,8 @@ function selectionStylePanels(entries) {
       : '';
   };
   let html = '';
-  const text = objects.filter(hasTextFrame).flatMap(textStyles);
+  const frames = objects.filter(hasTextFrame);
+  const text = frames.flatMap(textStyles);
   if (text.length) {
     const families = new Set(fonts.map((font) => font.family));
     const normalizedFonts = text
@@ -1091,7 +1132,7 @@ function selectionStylePanels(entries) {
     const size = sharedValue(text.map((style) => style.size));
     html += section(
       'Text',
-      `<div class="form-grid"><label class="field wide">Font family<select data-font="selection" aria-label="Font family">${mixed}${choices}</select></label>${field('Size (pt)', 'size', size, 1, 4000, 'selection', text[0].size)}</div>` +
+      `<div class="form-grid"><label class="field wide">Font family<select data-font="selection" aria-label="Font family">${mixed}${choices}</select></label>${selectionStyleField(frames)}${field('Size (pt)', 'size', size, 1, 4000, 'selection', text[0].size)}</div>` +
         paint('Text color', 'color')
     );
   }
@@ -1421,10 +1462,11 @@ function switchSlide(i) {
   if (overview)
     $('.sorter [data-slide="' + i + '"]')?.scrollIntoView({ block: 'nearest' });
 }
-function addObject(o) {
+function addObject(...objects) {
   change(() => {
-    active().items.push(o);
-    setSelection([o.id]);
+    active().items.push(...objects);
+    pickedSlides.clear();
+    setSelection(objects.map((o) => o.id));
     tab = 'design';
     tool = 'pointer';
   });
@@ -1457,13 +1499,33 @@ const clipboardAvailable = (target) =>
   !document.querySelector('dialog[open]') &&
   !target?.closest?.('input,textarea,select,[contenteditable="true"]');
 
+function insertSlides(clip) {
+  const picked = slideIds();
+  const at = deck.slides.findLastIndex((slide) => picked.has(slide.id)) + 1;
+  const sectionId = deck.slides[at - 1].sectionId;
+  const slides = clip
+    ? pasteSlides(clip, base, assets, documentId, sectionId)
+    : duplicateSlides(deck, picked, sectionId);
+  change(() => {
+    deck.slides.splice(at, 0, ...slides);
+    index = slideAnchor = at;
+    pickedSlides = new Set(slides.map((slide) => slide.id));
+    setSelection([]);
+    selectionScope = 'slides';
+    tool = 'pointer';
+    railSlides.reveal(active());
+    overviewSlides.reveal(active());
+    pinPosition = null;
+    pinning = false;
+  }, { at, count: slides.length });
+  $(overview ? '.sorter .active' : '.rail .select-slide.active')
+    ?.scrollIntoView({ block: 'nearest' });
+}
+
 const clipboard = objectClipboard({
   available: clipboardAvailable,
   destination: active,
-  image(copy) {
-    copy.slides?.forEach(loadSlideFonts);
-    return clipboardImage(copy, deck);
-  },
+  prepareImage: (copy) => prepareClipboardImage(copy, deck, fonts),
   async insertExternal({ images, text }, destination) {
     if (
       destination !== active() ||
@@ -1529,33 +1591,7 @@ const clipboard = objectClipboard({
     };
   },
   insert(clip) {
-    if (clip.slides) {
-      const picked = slideIds();
-      const at = deck.slides.findLastIndex((s) => picked.has(s.id)) + 1;
-      const slides = pasteSlides(
-        clip,
-        base,
-        assets,
-        documentId,
-        deck.slides[at - 1].sectionId
-      );
-      change(() => {
-        deck.slides.splice(at, 0, ...slides);
-        index = slideAnchor = at;
-        pickedSlides = new Set(slides.map((s) => s.id));
-        setSelection([]);
-        selectionScope = 'slides';
-        tool = 'pointer';
-        railSlides.reveal(active());
-        overviewSlides.reveal(active());
-        pinPosition = null;
-        pinning = false;
-      }, { at, count: slides.length });
-      $(
-        overview ? '.sorter .active' : '.rail .select-slide.active'
-      )?.scrollIntoView({ block: 'nearest' });
-      return;
-    }
+    if (clip.slides) return insertSlides(clip);
     if (overview) return;
     validateOfficeCopies(clip.items, base);
     const items = structuredClone(clip.items);
@@ -1593,7 +1629,16 @@ const mediaEditor = createMediaEditor({
   addObject,
   change,
   fail,
-  isBusy: () => busy,
+  isBusy: () => busy || !!drag || !!document.querySelector('dialog[open]'),
+  prepareDrop(event) {
+    finishText();
+    finishCrop();
+    document.activeElement?.blur();
+    if (overview) setOverview(false);
+    if (event) return coordinates(event);
+    const visible = visibleSlide();
+    return { x: visible.x + visible.w / 2, y: visible.y + visible.h / 2 };
+  },
 });
 mediaEditor.bind($('.stage'));
 function startCrop() {
@@ -2144,7 +2189,6 @@ function objectMenu(e) {
   menu(row || $('.artboard'), rows, { x: e.clientX, y: e.clientY });
 }
 $('.stage').addEventListener('contextmenu', objectMenu);
-$('.stage').addEventListener('drop', () => finishCrop(), true);
 $('#properties').addEventListener('contextmenu', objectMenu);
 bindPinch($('.stage'), zoomAt);
 if (platform.native)
@@ -2267,6 +2311,7 @@ async function execute(id, button) {
   }
   if (!['fileMenu', 'slideMenu'].includes(id)) $('.menu')?.remove();
   if (id === 'copyObjects' || id === 'copySlides') return clipboard.copy();
+  if (id === 'duplicateSlides') return insertSlides();
   if (id === 'pasteSlides') return clipboard.paste(true);
   if (id === 'pasteObjects') return clipboard.paste();
   if (id === 'copyShareLink') return shareDocument();
@@ -2325,6 +2370,7 @@ async function execute(id, button) {
     menu(button, [
       ['copySlides', 'Copy slides', 'copy', '⌘C'],
       ['pasteSlides', 'Paste slides', 'paste', '⌘V'],
+      ['duplicateSlides', slideIds().size > 1 ? 'Duplicate slides' : 'Duplicate slide', 'duplicate'],
       ['newSection', 'Group in new section…', 'section'],
       ['moveSection', 'Move to section…', 'section'],
       [
@@ -2768,8 +2814,10 @@ document.addEventListener('change', (e) => {
     });
   } else if (color) updateObject(color, input.value);
   if (font === 'face') {
-    const face = fonts.find((item) => item.postscript === input.value);
-    if (face) updateObject('face', face);
+    const face = input.selectedOptions[0]?.hasAttribute('data-basic')
+      ? basicStyles.find((item) => item.style === input.value)
+      : fonts.find((item) => item.postscript === input.value);
+    if (face) updateObject('face', face, scope === 'selection');
   } else if (font && input.value) updateObject('font', input.value, font === 'selection');
 });
 const coordinates = (e) => {
@@ -3156,6 +3204,8 @@ window.addEventListener('pointermove', (e) => {
     gx = move.guideX;
     gy = move.guideY;
     moveObjects(sources, move.x, move.y);
+    const layer = $('.artboard .selection');
+    if (layer) layer.style.transform = `translate(${move.x}px, ${move.y}px)`;
   } else {
     const { entry, from } = sources[0],
       o = entry.object;
@@ -3193,9 +3243,11 @@ window.addEventListener('pointermove', (e) => {
       my = axis === 'x' ? 0 : ((o.h - from.h) * (north ? -1 : 1)) / 2;
     o.x = from.x + from.w / 2 + mx * c - my * s - o.w / 2;
     o.y = from.y + from.h / 2 + mx * s + my * c - o.h / 2;
-    replaceLiveItem($('.artboard [data-id="' + o.id + '"]'), itemNode(o, assets, true));
+    const node = $('.artboard [data-id="' + o.id + '"]');
+    if (node) resizeItemNode(node, o);
+    const box = $('.artboard .select-box');
+    if (box) positionSelectionFrame(box, entry, $('.artboard .callout-tip'));
   }
-  drawSelection();
   guides(gx, gy);
 });
 function endDrag(e, cancel) {

@@ -230,6 +230,37 @@ test('The same live paint controls edit slide backgrounds, strokes and inline te
   await expect(text).toHaveText('Live text');
 });
 
+test('Duplicate slide inserts an independent copy immediately below the source without replacing the clipboard', async ({
+  page, context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  page = await makeDeck(page);
+  const tiles = page.locator('.rail [data-slide]');
+  const notes = page.getByLabel('Slide script');
+  await page.locator('header [data-action=script]').click();
+  await notes.fill('Original');
+  await tiles.last().click();
+  await page.evaluate(() => navigator.clipboard.writeText('Keep this text'));
+  await tiles.first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Duplicate slide', exact: true }).click();
+  await expect(tiles).toHaveCount(5);
+  await expect(page.locator('.rail .active')).toHaveAttribute('data-slide', '1');
+  await expect(page.locator('.artboard [data-id]')).toHaveCount(2);
+  await expect(notes).toHaveValue('Original');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Keep this text');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(tiles).toHaveCount(4);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect(tiles).toHaveCount(5);
+  await notes.fill('Copy');
+  await tiles.first().click();
+  await expect(notes).toHaveValue('Original');
+  await tiles.nth(1).click();
+  await expect(notes).toHaveValue('Copy');
+  await tiles.nth(2).click();
+  await expect(page.locator('.artboard [data-id]')).toHaveCount(0);
+});
+
 test('The navigator pastes independent slides in order, including notes and imported objects', async ({
   page,
   context,

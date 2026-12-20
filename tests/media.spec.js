@@ -31,6 +31,88 @@ async function exportFile(page, path) {
   return unzipSync(await readFile(path));
 }
 
+async function dropImages(target, names = ['image.png']) {
+  const canceled = await target.evaluate((node, { names, png }) => {
+    const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+    const dataTransfer = new DataTransfer();
+    for (const name of names)
+      dataTransfer.items.add(new File([bytes], name, { type: 'image/png' }));
+    const rect = node.getBoundingClientRect();
+    return ['dragover', 'drop'].map((type) => {
+      const event = new DragEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+        dataTransfer,
+      });
+      node.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+  }, { names, png: picture.buffer.toString('base64') });
+  expect(canceled).toEqual([true, true]);
+}
+
+test('Finder drops outside the slide create selected, undoable image objects without navigating', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const art = page.locator('.artboard');
+  const images = art.locator('.item[data-id]:has(.image-clip)');
+  await expect(page.locator('#status')).toHaveText('Not saved yet');
+  for (const zone of ['.page-label', '.rail', '#properties', '.footer']) {
+    await dropImages(page.locator(zone));
+    await expect(images).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Crop image…' })).toBeVisible();
+    const board = await art.boundingBox();
+    const box = await images.boundingBox();
+    expect(
+      Math.abs(box.x + box.width / 2 - board.x - board.width / 2)
+    ).toBeLessThan(1);
+    expect(
+      Math.abs(box.y + box.height / 2 - board.y - board.height / 2)
+    ).toBeLessThan(1);
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(images).toHaveCount(0);
+  }
+  await page.locator('.rail [data-action=overview]').click();
+  await dropImages(page.locator('.sorter'), ['no-extension', 'second.PNG']);
+  await expect(art).toBeVisible();
+  await expect(images).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(images).toHaveCount(0);
+});
+
+test('Dropping an image over edited text preserves the text and inserts a separate picture at the pointer', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const art = page.locator('.artboard');
+  const input = page.getByRole('textbox', { name: 'Slide text' });
+  await art.dblclick({ position: { x: 100, y: 90 } });
+  await input.fill('Keep this text');
+  const before = await input.boundingBox();
+  await dropImages(input);
+  const image = art.locator('.item[data-id]:has(.image-clip)');
+  await expect(image).toBeVisible();
+  await expect(input).toHaveCount(0);
+  await expect(art.locator('.item-text')).toHaveText('Keep this text');
+  const box = await image.boundingBox();
+  expect(
+    Math.abs(box.x + box.width / 2 - before.x - before.width / 2)
+  ).toBeLessThan(2);
+  expect(
+    Math.abs(box.y + box.height / 2 - before.y - before.height / 2)
+  ).toBeLessThan(2);
+  await page.keyboard.press('Delete');
+  await expect(image).toHaveCount(0);
+  await expect(art.locator('.item-text')).toHaveText('Keep this text');
+  await page.locator('[data-action="tool-embed"]').click();
+  await dropImages(page.getByLabel('Video URL'));
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(image).toHaveCount(0);
+});
+
 test('local movies play, seek and survive PowerPoint save/open plus a dropped replacement', async ({
   page,
 }, info) => {

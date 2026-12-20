@@ -28,8 +28,17 @@ export function captureSlides(deck, ids, base, assets, documentId) {
 }
 
 export function pasteSlides(clip, base, assets, documentId, sectionId) {
-  const slides = structuredClone(clip.slides);
-  const local = clip.documentId === documentId;
+  const slides = cloneSlides(clip.slides, sectionId, clip.documentId === documentId, base);
+  pasteClipboardMedia(layers(slides), clip.media, assets);
+  return slides;
+}
+
+export function duplicateSlides(deck, ids, sectionId) {
+  return cloneSlides(deck.slides.filter((slide) => ids.has(slide.id)), sectionId, true);
+}
+
+function cloneSlides(originals, sectionId, local, base) {
+  const slides = structuredClone(originals);
   for (const s of slides) {
     if (!local) {
       validateOfficeCopies(s.items, base);
@@ -70,6 +79,5 @@ export function pasteSlides(clip, base, assets, documentId, sectionId) {
       if (comment.objectId) comment.objectId = ids.get(comment.objectId);
     }
   }
-  pasteClipboardMedia(layers(slides), clip.media, assets);
   return slides;
 }

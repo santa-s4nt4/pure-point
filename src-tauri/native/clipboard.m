@@ -5,6 +5,7 @@
 #include <stdbool.h>
 
 static NSPasteboardType const selectionType = @"studio.puretools.pure-point.selection";
+typedef void (*PPImageRequest)(const char *token, bool requested);
 
 // AppKit asks the provider for PNG when an external app pastes immediately.
 // While WebKit lays out the document, the private type already serves internal paste.
@@ -12,20 +13,38 @@ static NSPasteboardType const selectionType = @"studio.puretools.pure-point.sele
 @property(nonatomic,copy) NSString *token;
 @property(atomic,strong) NSData *png;
 @property(atomic) BOOL complete;
+@property(nonatomic,strong) dispatch_group_t readers;
+@property(nonatomic) PPImageRequest request;
+@property(nonatomic) BOOL requested;
+- (void)notify:(BOOL)requested;
 @end
 static PPClipboardImage *currentImage;
 
 @implementation PPClipboardImage
+- (void)notify:(BOOL)requested {
+    PPImageRequest callback;
+    @synchronized (self) {
+        if (requested && self.requested) return;
+        self.requested = requested;
+        callback = self.request;
+        if (!requested) self.request = NULL;
+    }
+    if (callback) callback(self.token.UTF8String, requested);
+}
 - (void)pasteboard:(NSPasteboard *)board item:(NSPasteboardItem *)item provideDataForType:(NSPasteboardType)type {
     if (![type isEqual:NSPasteboardTypePNG]) return;
+    dispatch_group_enter(self.readers);
+    [self notify:YES];
     // A pasteboard callback may run on the UI thread. Keep its run loop
     // servicing the offscreen WebKit renderer until the image is available.
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:65];
     while (!self.complete && deadline.timeIntervalSinceNow > 0)
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
     if (self.png) [item setData:self.png forType:type];
+    dispatch_group_leave(self.readers);
 }
 - (void)pasteboardFinishedWithDataProvider:(NSPasteboard *)board {
+    [self notify:NO];
     @synchronized (PPClipboardImage.class) {
         if (currentImage == self) currentImage = nil;
     }
@@ -33,7 +52,7 @@ static PPClipboardImage *currentImage;
 }
 @end
 
-bool pp_promise_canvas_image(const char *token) {
+bool pp_promise_canvas_image(const char *token, PPImageRequest request) {
     @autoreleasepool {
         NSString *key = [NSString stringWithUTF8String:token];
         __block BOOL owned = NO;
@@ -44,12 +63,15 @@ bool pp_promise_canvas_image(const char *token) {
             if (![[board stringForType:NSPasteboardTypeHTML] containsString:marker]) return;
             PPClipboardImage *image = [PPClipboardImage new];
             image.token = key;
+            image.readers = dispatch_group_create();
+            image.request = request;
             NSPasteboardItem *item = [NSPasteboardItem new];
             if (![item setDataProvider:image forTypes:@[NSPasteboardTypePNG]] ||
                 ![item setString:key forType:selectionType] || board.changeCount != change) return;
             [board clearContents];
             if (![board writeObjects:@[item]]) return;
             @synchronized (PPClipboardImage.class) {
+                [currentImage notify:NO];
                 currentImage.complete = YES;
                 currentImage = image;
             }
@@ -57,6 +79,16 @@ bool pp_promise_canvas_image(const char *token) {
         };
         if (NSThread.isMainThread) begin(); else dispatch_sync(dispatch_get_main_queue(), begin);
         return owned;
+    }
+}
+
+bool pp_canvas_image_pending(const char *token) {
+    @autoreleasepool {
+        NSString *key = [NSString stringWithUTF8String:token];
+        @synchronized (PPClipboardImage.class) {
+            if (![currentImage.token isEqualToString:key] || currentImage.complete) return false;
+        }
+        return [[NSPasteboard.generalPasteboard stringForType:selectionType] isEqualToString:key];
     }
 }
 
@@ -68,14 +100,19 @@ static void completeImage(NSString *key, NSData *png) {
         image.png = png;
         image.complete = YES;
     }
+    [image notify:NO];
     if (!png) return;
-    // Materialize the representation even if nobody has pasted yet, so the
-    // system keeps the finished PNG after the source application quits.
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Let an external paste finish consuming the promised item before the
+    // closing window replaces that item with a persistent representation.
+    if (!NSThread.isMainThread)
+        dispatch_group_wait(image.readers, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+    // Finish the write before reporting success to a closing source window.
+    void (^publish)(void) = ^{
         NSPasteboard *board = NSPasteboard.generalPasteboard;
         if ([[board stringForType:selectionType] isEqualToString:key])
             [board setData:png forType:NSPasteboardTypePNG];
-    });
+    };
+    if (NSThread.isMainThread) publish(); else dispatch_sync(dispatch_get_main_queue(), publish);
 }
 
 void pp_cancel_canvas_image(const char *token) {

@@ -147,12 +147,13 @@ test('Slide layout choices create PowerPoint placeholders and reuse the selected
         ]),
       titleSpacing: snapshot.deck.slides
         .slice(1)
+        .filter((slide) => slide.items.length)
         .map((s) => s.items[0].paragraphs[0].lineHeight),
       count: relationships(
         parts.xml,
         'ppt/slideMasters/slideMaster1.xml'
       ).filter((r) => r.type === 'slideLayout').length,
-      inherited: snapshot.deck.slides.slice(1).map((s) => {
+      inherited: snapshot.deck.slides.slice(1).filter((slide) => slide.items.length).map((s) => {
         const doc = parser.parseFromString(
           parts.xml[s.source],
           'application/xml'
@@ -166,6 +167,7 @@ test('Slide layout choices create PowerPoint placeholders and reuse the selected
     'title',
     'header title',
     'title and content',
+    'blank',
   ]);
   expect(result.options.every((o) => o[2] === false)).toBe(true);
   expect(result.titleSpacing).toEqual([1.5, 1.5, 1.5]);
@@ -178,8 +180,51 @@ test('Slide layout choices create PowerPoint placeholders and reuse the selected
       ['title', 'Slide title', true],
       ['obj', 'Body sample', true],
     ],
+    [],
   ]);
   expect(result.inherited).toEqual([true, true, true]);
+});
+
+test('Choose a layout offers a white, empty blank slide in portrait', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('#slide-size').selectOption('1');
+  await page.getByRole('button', { name: 'Add slide', exact: true }).click();
+  await page.getByRole('button', { name: 'blank', exact: true }).click();
+  await expect(page.locator('.rail [data-slide]')).toHaveCount(2);
+  const scene = page.locator('.artboard > .scene');
+  await expect(scene).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  expect(await scene.evaluate((node) => [node.offsetWidth, node.offsetHeight])).toEqual([675, 975]);
+  await expect(scene.locator('[data-id]')).toHaveCount(0);
+});
+
+test('Blank bypasses artwork and background colors from an imported master and layout on reopen', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async () => {
+    const { blankDeck, shape } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const { importDeck } = await import('/src/import.js');
+    const { layoutOptions } = await import('/src/slide-layouts.js');
+    const deck = blankDeck();
+    deck.slides[0].items.push(shape('rect', 'Logo', 50, 50, 50, 50, { fill: '#EE7755' }));
+    const parts = exportDeck(deck);
+    const logo = parts.xml['ppt/slides/slide1.xml'].match(/<p:sp>.*?<\/p:sp>/s)[0];
+    const master = 'ppt/slideMasters/slideMaster1.xml';
+    const layout = 'ppt/slideLayouts/slideLayout1.xml';
+    for (const path of [master, layout]) {
+      parts.xml[path] = parts.xml[path]
+        .replace('<p:spTree>', '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="102030"/></a:solidFill></p:bgPr></p:bg><p:spTree>')
+        .replace('</p:spTree>', logo + '</p:spTree>');
+    }
+    const base = { ...importDeck(parts), parts };
+    const edited = structuredClone(base.deck);
+    const blank = layoutOptions(base, edited, edited.slides[0])
+      .find((option) => option.label === 'blank').slide;
+    edited.slides.push(blank);
+    const changes = exportDeck(edited, base);
+    const reopened = importDeck({ ...parts, xml: { ...parts.xml, ...changes.xml } }).deck;
+    return reopened.slides.map((slide) => [slide.bg, slide.back.length, slide.items.length]);
+  });
+  expect(result).toEqual([['#FFFFFF', 2, 1], ['#FFFFFF', 0, 0]]);
 });
 
 test('PowerPoint preserves tracking, percentage/fixed leading, and unrelated rich typography', async ({
