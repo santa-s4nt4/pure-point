@@ -50,6 +50,7 @@ const documentId = (base) => base?.deck?.slides[0]?.id;
 // pasting within one deck. Fully inline tables and external links travel too.
 export function captureOfficeObject(o, slide, base) {
   if (o.officeCopy || !['table', 'unsupported'].includes(o.kind)) return;
+  if (o.kind === 'table' && o.source == null) return;
   const originalSlide = base?.deck?.slides.find(
     (s) => s.id === (slide.copyOf || slide.id)
   );
@@ -76,7 +77,6 @@ export function captureOfficeObject(o, slide, base) {
     };
   });
   const original = { ...entry.original };
-  delete original.table;
   const copy = entry.node.cloneNode(true);
   // Markup Compatibility can use prefix names in attribute *values*, where
   // XMLSerializer will not automatically restore declarations from the slide.

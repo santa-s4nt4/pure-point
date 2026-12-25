@@ -72,6 +72,9 @@ import { resizeDeck, sameSlideSize, slideSizeLabel } from './slide-size.js';
 import { chooseLayout } from './layout-picker.js';
 import { inlineText } from './inline-text.js';
 import {
+  cellAt, cellNode, cellText, editTracks, fitCell, nextCell, pasteGrid, resizeTrack, tablePanel,
+} from './table-editor.js';
+import {
   blankDeck, designUnit, hasTextFrame, slide, slideSizes, textItem, uid,
 } from './model.js';
 import { pageNumberColor, pageNumbers } from './page-numbers.js';
@@ -199,7 +202,7 @@ function slideIds() {
     : new Set([active().id]);
 }
 function dimension(key) {
-  return ['x', 'y', 'w', 'h', 'step', 'gutter', 'margin'].includes(key)
+  return ['x', 'y', 'w', 'h', 'step', 'gutter', 'margin', 'rowHeight', 'columnWidth'].includes(key)
     ? designUnit
     : 1;
 }
@@ -350,6 +353,7 @@ function snapshot(insertedSlides) {
     index,
     selection,
     additionalSelection: [...additionalSelection],
+    tableFocus: tableFocus && { ...tableFocus },
     slideSelection: [...pickedSlides],
     slideAnchor,
     selectionScope,
@@ -393,6 +397,7 @@ function restore(from, to) {
     deck = restored;
   }
   index = snap.index;
+  tableFocus = snap.tableFocus || null;
   setSelection(
     [...(snap.additionalSelection || []), snap.selection].filter(Boolean)
   );
@@ -659,7 +664,9 @@ function sizing() {
 }
 let vectorEdit = null;
 let groupChild = null;
+let tableFocus = null;
 function setSelection(ids) {
+  if (ids.length !== 1 || ids[0] !== tableFocus?.id) tableFocus = null;
   if (vectorEdit && (ids.length !== 1 || ids[0] !== vectorEdit.id))
     vectorEdit = null;
   if (ids.length !== 1 || ids[0] !== groupChild) groupChild = null;
@@ -738,8 +745,12 @@ function drawSelection() {
   const sc = $('.artboard>.scene');
   if (!sc) return;
   sc.querySelector('.selection')?.remove();
+  sc.querySelector('.active-cell')?.classList.remove('active-cell');
   const entries = selectedEntries().filter((e) => !e.hidden && !e.locked);
   if (!entries.length) return;
+  if (cellAt(entries[0].object, tableFocus))
+    cellNode(sc.querySelector('[data-id="' + tableFocus.id + '"]'), tableFocus)
+      ?.classList.add('active-cell');
   const layer = el('div', 'selection');
   if (entries.length === 1 && vectorEdit?.id === entries[0].object.id) {
     appendVertexOverlay(layer, entries[0], vectorEdit.selected, scale);
@@ -939,7 +950,10 @@ function editPaint(button) {
         ? styledSelection(entries).filter(paintTargets[key])
         : entries.filter((e) => !e.locked).map((e) => e.object);
   if (!targets.length) return;
-  const styles = key === 'color' ? targets.flatMap(textStyles) : targets;
+  const cell = !shared && cellAt(targets[0], tableFocus);
+  const styles = cell
+    ? key === 'color' ? cell.paragraphs.flatMap((p) => [p.base, ...p.runs]) : [cell]
+    : key === 'color' ? targets.flatMap(textStyles) : targets;
   const editing = targets.includes(editor?.o) ? editor : null;
   const mark = editing?.remember();
   let before;
@@ -965,13 +979,16 @@ function editPaint(button) {
         return;
       }
       for (const target of targets) {
-        const node = $('.artboard [data-id="' + CSS.escape(target.id) + '"]');
+        const item = $('.artboard [data-id="' + CSS.escape(target.id) + '"]');
+        const node = cell ? cellNode(item, tableFocus) : item;
         if (key === 'color') {
           node
             ?.querySelectorAll('.item-text,.item-text div,.item-text span')
             .forEach((n) => {
               n.style.color = value;
             });
+        } else if (cell && node) {
+          node.style.background = value || 'transparent';
         } else if (node) {
           const geometry = node.querySelector(':scope > .geometry');
           if (target.kind === 'text' && !target.fill && !target.stroke)
@@ -1082,6 +1099,10 @@ function selectionStyleField(objects) {
     ? object.paragraphs.flatMap((paragraph) =>
         paragraph.runs.length ? paragraph.runs : [paragraph.base])
     : [object]);
+  return fontStyleField(runs, true);
+}
+
+function fontStyleField(runs, selection = false) {
   const faces = runs.map(displayedFace);
   const family = sharedValue(faces.map((face) => face?.family));
   const members = family ? fonts.filter((face) => face.family === family) : [];
@@ -1103,7 +1124,7 @@ function selectionStyleField(objects) {
     return `<option value="${esc(id)}"${face.postscript ? '' : ' data-basic'}${id === value ? ' selected' : ''}>${esc(face.style)}</option>`;
   }).join('');
   const mixed = value == null ? '<option value="" disabled selected>Mixed</option>' : '';
-  return `<label class="field">Style<select data-font="face" data-scope="selection" aria-label="Style">${mixed}${options}</select></label>`;
+  return `<label class="field">Style<select data-font="face"${selection ? ' data-scope="selection"' : ''} aria-label="Style">${mixed}${options}</select></label>`;
 }
 
 function selectionStylePanels(entries) {
@@ -1246,16 +1267,17 @@ function properties() {
       action('delete', 'Delete object', 'delete')
     );
     html += shapePanel(o, { section, field });
-    if (hasTextFrame(o)) {
+    const cell = cellAt(o, tableFocus);
+    const textTarget = cell ? cellText(cell) : o;
+    if (o.kind === 'table')
+      html = tablePanel(o, tableFocus, { section, field, swatch }) + html;
+    if (hasTextFrame(o) || cell) {
+      const o = textTarget;
       const displayedFont = runFontFor(o.text, o);
       const families = [...new Set(fonts.map((f) => f.family))];
       const face = displayedFace(o);
       const family = face?.family || displayedFont;
       if (!families.includes(family)) families.unshift(family);
-      const members = fonts.filter((f) => f.family === family);
-      const styles = members.map((member) =>
-        `<option value="${esc(member.postscript)}"${member === face ? ' selected' : ''}>${esc(member.style)}</option>`
-      ).join('');
       const lineHeight = o.lineHeight || 1;
       const custom =
         typeof lineHeight === 'string'
@@ -1284,7 +1306,7 @@ function properties() {
         '</select></label>';
       html += section(
         'Text',
-        `<div class="form-grid"><label class="field wide">Font family<select data-font="family" aria-label="Font family">${families.map((f) => `<option${f === family ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label><label class="field">Style<select data-font="face" aria-label="Style">${styles}</select></label>${field('Size (pt)', 'size', o.size, 1, 4000)}${field('Letter spacing (pt)', 'letterSpacing', o.letterSpacing || 0, -40, 40)}${lineSelect}</div><div class="segmented">${textButtons(o, face)}</div>${swatch('Text color', o.color, 'color')}`
+        `<div class="form-grid"><label class="field wide">Font family<select data-font="family" aria-label="Font family">${families.map((f) => `<option${f === family ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select></label>${fontStyleField([o])}${field('Size (pt)', 'size', o.size, 1, 4000)}${field('Letter spacing (pt)', 'letterSpacing', o.letterSpacing || 0, -40, 40)}${lineSelect}</div><div class="segmented">${textButtons(o, face)}</div>${swatch('Text color', o.color, 'color')}`
       );
     }
     if (fillable(o))
@@ -1378,6 +1400,22 @@ function updateObject(key, value, acrossSelection = false) {
     'letterSpacing',
   ].includes(key);
   const paragraphStyle = key === 'align' || key === 'lineHeight';
+  const cell = !acrossSelection && cellAt(objects[0], tableFocus);
+  if (cell && (runStyle || paragraphStyle || ['rowHeight', 'columnWidth', 'anchor'].includes(key))) {
+    changeObject(selectedObject, () => {
+      if (key === 'anchor') cell.align = value;
+      else if (key === 'rowHeight' || key === 'columnWidth')
+        resizeTrack(selectedObject, tableFocus, key, value);
+      else for (const p of cell.paragraphs) {
+        if (paragraphStyle) p[key] = value;
+        else for (const style of [p.base, ...p.runs])
+          Object.assign(style, styleChange(style, key, value));
+      }
+      if (cell.text && (runStyle || key === 'lineHeight' || key === 'columnWidth'))
+        fitTableText(selectedObject, [tableFocus]);
+    });
+    return;
+  }
   const differs = (style) => Object.entries(styleChange(style, key, value))
     .some(([property, next]) => style[property] !== next);
   const targets = objects.filter((o) => runStyle
@@ -1711,22 +1749,52 @@ function insertText(point) {
   startText();
   if (editor) editor.creation = creation;
 }
+function fitTableText(o, changed) {
+  const item = itemNode(o, assets);
+  for (const focus of changed)
+    fitCell(o, focus, cellNode(item, focus)?.querySelector('.item-text'));
+}
+function moveCell(key, backward, edit) {
+  const o = selected();
+  const next = nextCell(o, tableFocus, key, backward);
+  if (!next) return;
+  finishText();
+  tableFocus = next;
+  select(o.id);
+  if (edit) startText();
+}
 function startText(event) {
   const entry = selectedEntries()[0],
     o = entry?.object;
+  const focus = tableFocus, cell = cellAt(o, focus);
   if (
     editor ||
     !o ||
     entry.hidden ||
     entry.locked ||
-    !(hasTextFrame(o) || o.placeholder)
+    !(hasTextFrame(o) || o.placeholder || cell)
   )
     return;
-  const item = $('.artboard [data-id="' + o.id + '"]');
+  const node = $('.artboard [data-id="' + o.id + '"]');
+  const item = cell ? cellNode(node, focus) : node;
   if (!item) return;
   editor = inlineText({
     item,
-    object: o,
+    object: cell ? cellText(cell) : o,
+    owner: o,
+    target: cell ? (table) => cellAt(table, focus) : undefined,
+    onTab: cell ? (backward) => moveCell('Tab', backward, true) : undefined,
+    onPasteGrid: cell ? (text) => {
+      finishText();
+      const before = snapshot();
+      const changed = pasteGrid(o, focus, text);
+      if (changed) {
+        fitTableText(o, changed);
+        record(before);
+        render();
+      } else toast('The pasted cells do not fit in this table.');
+      startText();
+    } : undefined,
     event: event?.clientX !== undefined ? event : null,
     finish: finishText,
     toLocal(point, bounds) {
@@ -1737,8 +1805,8 @@ function startText(event) {
         (point.y - bounds.y - bounds.height / 2) / scale
       );
       return {
-        x: parseFloat(item.style.width) / 2 + delta.x,
-        y: parseFloat(item.style.height) / 2 + delta.y,
+        x: (cell ? item.offsetWidth : parseFloat(item.style.width)) / 2 + delta.x,
+        y: (cell ? item.offsetHeight : parseFloat(item.style.height)) / 2 + delta.y,
       };
     },
     onInput(bounds) {
@@ -1766,6 +1834,7 @@ function finishText(cancel = false, deselect = false, passive = false) {
     setSelection(creation.selected);
   } else if (!cancel && (creation || textChanged)) {
     activeEditor.apply();
+    if (o.kind === 'table') fitCell(o, tableFocus, activeEditor.input);
     if (o.autoWidth) Object.assign(o, measured);
     if (o.kind === 'text' && !o.placeholder)
       o.name = value.slice(0, 40) || 'Text';
@@ -1810,6 +1879,21 @@ document.addEventListener(
       return;
     }
     if (e.target.closest('.callout-tip')) return;
+    // Committing replaces the whole table DOM. Capture the destination cell
+    // before the old pointer target is detached, then put the caret there.
+    const destination = e.target.closest('.ppt-cell');
+    if (destination && e.button === 0 && editor.o.kind === 'table' &&
+        destination.closest('[data-id]')?.dataset.id === editor.o.id) {
+      e.preventDefault();
+      e.stopPropagation();
+      const { row, col } = destination.dataset;
+      const id = editor.o.id;
+      finishText();
+      tableFocus = { id, row: Number(row), col: Number(col) };
+      select(id);
+      startText(e);
+      return;
+    }
     if (e.target.closest('.stage')) finishText(false, true);
     else {
       // Keep the clicked navigator or command mounted until its click handler runs.
@@ -2633,12 +2717,18 @@ async function execute(id, button) {
     return;
   }
   if (!selected()) return;
+  const cell = cellAt(selected(), tableFocus);
+  if (cell && ['insertTableRow', 'insertTableColumn', 'deleteTableRow', 'deleteTableColumn'].includes(id)) {
+    change(() => editTracks(selected(), tableFocus, id));
+    return;
+  }
+  const textTarget = cell ? cellText(cell) : selected();
   if (id === 'bold' || id === 'italic') {
-    const object = selected();
+    const object = textTarget;
     updateObject(id, !(object[id] || displayedFace(object)?.[id]));
   }
   if (id === 'underline' || id === 'strike') {
-    const active = objectDecoration(selected(), id);
+    const active = objectDecoration(textTarget, id);
     updateObject(
       id,
       id === 'underline'
@@ -2748,6 +2838,10 @@ bindNumberFields($('#properties'), {
 document.addEventListener('change', (e) => {
   if (busy) return;
   const input = e.target;
+  if (input.hasAttribute('data-cell-anchor')) {
+    updateObject('anchor', input.value);
+    return;
+  }
   if (input.hasAttribute('data-line-spacing')) {
     updateObject(
       'lineHeight',
@@ -2971,10 +3065,13 @@ $('.stage').addEventListener('pointerdown', (e) => {
     if (hit.locked || hit.hidden) return;
     hit = canvasEntry(all, hit.object.id, e.metaKey || e.ctrlKey);
     const id = hit.object.id;
+    const cell = e.target.closest('.ppt-cell');
+    if (!added && cell && hit.object.kind === 'table')
+      tableFocus = { id, row: Number(cell.dataset.row), col: Number(cell.dataset.col) };
     if (added) {
       select(id, true);
       if (!selectedIds().includes(id)) return;
-    } else if (!selectedIds().includes(id)) select(id);
+    } else if (!selectedIds().includes(id) || tableFocus?.id === id) select(id);
   }
   const entries = selectedEntries(all).filter(
     (entry) => !entry.locked && !entry.hidden
@@ -3361,6 +3458,14 @@ $('.stage').addEventListener('dblclick', (e) => {
       e.preventDefault();
       return;
     }
+    if (o.kind === 'table' && e.target.closest('.ppt-cell')) {
+      const { row, col } = e.target.closest('.ppt-cell').dataset;
+      tableFocus = { id: o.id, row: Number(row), col: Number(col) };
+      select(o.id);
+      e.preventDefault();
+      startText(e);
+      return;
+    }
     if (o.kind === 'callout' || (hasTextFrame(o) && e.target.closest('.item-text'))) {
       e.preventDefault();
       startText(e);
@@ -3544,6 +3649,18 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   const o = selected();
+  if (!slidesFocused && !editor && !e.altKey && cellAt(o, tableFocus)) {
+    if (e.key === 'Tab' || e.key.startsWith('Arrow')) {
+      e.preventDefault();
+      moveCell(e.key, e.shiftKey, false);
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'F2') {
+      e.preventDefault();
+      startText();
+      return;
+    }
+  }
   if (
     o &&
     !slidesFocused &&

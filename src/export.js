@@ -10,6 +10,7 @@ import {
 } from './vector-xml.js';
 import { writeDocumentMetadata } from './document-metadata.js';
 import { syncLayerTree, groupXML } from './layer-xml.js';
+import { sourceLayers, tableFrameXML, writeTable } from './table-xml.js';
 import { createPictureWriter, discardUnlinkedMedia } from './media-xml.js';
 import {
   A,
@@ -90,15 +91,16 @@ const runPaint = (style) =>
   (style.highlight
     ? `<a:highlight>${rgbColor(style.highlight)}</a:highlight>`
     : '');
-function runProperties(run) {
-  return `<a:rPr ${runProps(run)}>${runPaint(run)}${typefaces(run)}</a:rPr>`;
+function runProperties(run, tag = 'rPr') {
+  return `<a:${tag} ${runProps(run)}>${runPaint(run)}${typefaces(run)}</a:${tag}>`;
 }
-function paragraphXml(p, o) {
+function paragraphXml(p, o, writeDefaults = false) {
   const style = p.base || o;
   const bullet = p.bullet
     ? `<a:buChar char="${esc(p.bullet)}"/>`
     : '<a:buNone/>';
-  const props = `<a:pPr${p.level ? ' lvl="' + p.level + '"' : ''} algn="${align(p.align || o.align)}" marL="${emu(p.margin || 0)}" marR="${emu(p.marginRight || 0)}" indent="${emu(p.indent || 0)}"><a:lnSpc>${lineSpacingXml(p.lineHeight ?? o.lineHeight)}</a:lnSpc><a:spcBef><a:spcPts val="${Math.round((p.before || 0) * 100)}"/></a:spcBef><a:spcAft><a:spcPts val="${Math.round((p.after || 0) * 100)}"/></a:spcAft>${bullet}</a:pPr>`;
+  const defaults = writeDefaults ? runProperties(style, 'defRPr') : '';
+  const props = `<a:pPr${p.level ? ' lvl="' + p.level + '"' : ''} algn="${align(p.align || o.align)}" marL="${emu(p.margin || 0)}" marR="${emu(p.marginRight || 0)}" indent="${emu(p.indent || 0)}"><a:lnSpc>${lineSpacingXml(p.lineHeight ?? o.lineHeight)}</a:lnSpc><a:spcBef><a:spcPts val="${Math.round((p.before || 0) * 100)}"/></a:spcBef><a:spcAft><a:spcPts val="${Math.round((p.after || 0) * 100)}"/></a:spcAft>${bullet}${defaults}</a:pPr>`;
   const text = p.runs
     .map((run) => {
       const attrs = runProperties(run);
@@ -194,7 +196,7 @@ function writeEditedParagraphs(body, o, old) {
     const source = sources[sourceIndex];
     const prior = old.paragraphs?.[sourceIndex];
     if (!source || !prior) {
-      const node = fragment(doc, paragraphXml(row, o));
+      const node = fragment(doc, paragraphXml(row, o, body.namespaceURI === A));
       body.insertBefore(node, sources[0] || null);
       styles.push({ current: row, prior: row });
       continue;
@@ -252,8 +254,7 @@ function writeEditedParagraphs(body, o, old) {
   return styles;
 }
 function patchOriginal(n, o, old, reparented = false) {
-  const doc = n.ownerDocument,
-    changed = (k) => o[k] !== old[k];
+  const changed = (k) => o[k] !== old[k];
   if (changed('name')) desc(n, 'cNvPr')?.setAttribute('name', o.name);
   if (
     reparented ||
@@ -296,6 +297,8 @@ function patchOriginal(n, o, old, reparented = false) {
         xf.setAttribute('rot', Math.round(o.rotation * 60000));
     }
   }
+  if (o.kind === 'table')
+    return writeTable(n, o, old, fragment, writeCellText);
   if (changed('fill') && child(n, 'spPr')) {
     const sp = child(n, 'spPr');
     replacePaint(
@@ -309,6 +312,11 @@ function patchOriginal(n, o, old, reparented = false) {
     );
   }
   patchVector(n, o, old, fragment);
+  patchText(n, o, old);
+}
+function patchText(n, o, old) {
+  const doc = n.ownerDocument,
+    changed = (k) => o[k] !== old[k];
   const body = child(n, 'txBody');
   let editedStyles;
   // A paragraph break and a soft break have the same flattened text.
@@ -518,6 +526,26 @@ function patchOriginal(n, o, old, reparented = false) {
     }
   }
 }
+// Cell alignment and margins live on tcPr. Pass only paragraph data to the
+// shared writer so vertical alignment cannot override paragraph alignment.
+function writeCellText(node, cell, prior) {
+  const content = ({ paragraphs, text }) => ({
+    paragraphs,
+    text: text ?? paragraphs.map((p) => p.runs.map((r) => r.text).join('')).join('\n'),
+  });
+  const current = content(cell);
+  const body = child(node, 'txBody');
+  if (prior && body) return patchText(node, current, content(prior));
+  const paragraphs = paragraphsOf(current)
+    .map((p) => paragraphXml(p, current, true))
+    .join('');
+  const created = fragment(
+    node.ownerDocument,
+    `<a:txBody><a:bodyPr/><a:lstStyle/>${paragraphs || '<a:p/>'}</a:txBody>`
+  );
+  if (body) body.replaceWith(created);
+  else node.insertBefore(created, node.firstElementChild);
+}
 export function exportDeck(deck, base, assets = {}) {
   const original = base?.parts || template();
   const resized = !sameSlideSize(deck, base?.deck || slideSizes[0]);
@@ -673,7 +701,7 @@ export function exportDeck(deck, base, assets = {}) {
     });
     syncLayerTree(
       tree,
-      old?.items || [],
+      sourceLayers(old?.items || []),
       s.items,
       (o) => {
         id++;
@@ -690,6 +718,11 @@ export function exportDeck(deck, base, assets = {}) {
               relChanged = true;
             },
           });
+        if (o.kind === 'table') {
+          const frame = fragment(doc, tableFrameXML(o, id, xfrm(o)));
+          writeTable(frame, o, null, fragment, writeCellText);
+          return frame;
+        }
         if (o.placeholder && o.layoutOriginal) {
           const node = fragment(doc, placeholderShape(o, id));
           patchOriginal(node, o, o.layoutOriginal);

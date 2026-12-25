@@ -4,6 +4,7 @@ import { presetTextInset } from './shape-presets.js';
 import { bulletList } from './bullets.js';
 import {
   appendTextRun,
+  boldFaceKey,
   decorateRun,
   isDecorated,
   japaneseSubstitute,
@@ -199,6 +200,7 @@ export function fontCSS(font, fallback, substitute) {
 }
 function typeStyle(n, o, substitute) {
   if (o.lang) n.lang = o.lang;
+  n.dataset.boldFace = o.bold ? boldFaceKey(o.font, o.italic) : '';
   Object.assign(n.style, {
     fontFamily: fontCSS(o.font, o.fallbackFont, substitute),
     fontSize: o.size + 'px',
@@ -280,6 +282,45 @@ export function resizeItemNode(n, o) {
     text.classList.toggle('point-text', !!(o.autoWidth || o.noWrap));
   }
 }
+function appendParagraphs(text, o, interactive) {
+  for (const [index, p] of o.paragraphs.entries()) {
+    const line = el(p.bullet ? 'li' : 'div');
+    line.dataset.paragraph = index;
+    styleParagraph(line, p, o, index, o.paragraphs.length);
+    p.runs.forEach((run, i) =>
+      appendTextRun(
+        line,
+        run,
+        typeStyle,
+        interactive === true ? i : undefined
+      )
+    );
+    if (!line.childNodes.length) {
+      const stop = el('br');
+      if (
+        interactive === true &&
+        (p.base.highlight ||
+          isDecorated(p.base, 'underline') ||
+          isDecorated(p.base, 'strike'))
+      ) {
+        // Keep the paragraph mark's insertion style on an inline box.
+        // An empty box has no background area until the first glyph arrives.
+        const span = el('span');
+        decorateRun(span, p.base);
+        span.append(stop);
+        line.append(span);
+      } else line.append(stop);
+    }
+    // The final newline in preformatted HTML does not draw a line box.
+    // A caret stop lets an authored trailing soft break keep its last row.
+    if (line.textContent.endsWith('\n')) line.append(el('br'));
+    if (p.bullet) {
+      const list = bulletList(p, o.size);
+      list.append(line);
+      text.append(list);
+    } else text.append(line);
+  }
+}
 export function itemNode(o, assets, interactive = false, deferImages = false) {
   const n = el('div', 'item');
   if (interactive) n.dataset.id = o.id;
@@ -314,7 +355,7 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
     );
     n.append(inner);
   } else if (o.kind === 'table') {
-    n.append(tableNode(o, typeStyle, el));
+    n.append(tableNode(o, el, appendParagraphs, interactive));
   } else if (o.kind === 'unsupported') {
     const ph = el('div', 'unsupported');
     ph.textContent = o.name;
@@ -348,43 +389,7 @@ export function itemNode(o, assets, interactive = false, deferImages = false) {
     }
     if (o.autoWidth || o.noWrap) text.classList.add('point-text');
     if (o.paragraphs) {
-      for (const [index, p] of o.paragraphs.entries()) {
-        const line = el(p.bullet ? 'li' : 'div');
-        line.dataset.paragraph = index;
-        styleParagraph(line, p, o, index, o.paragraphs.length);
-        p.runs.forEach((run, i) =>
-          appendTextRun(
-            line,
-            run,
-            typeStyle,
-            interactive === true ? i : undefined
-          )
-        );
-        if (!line.childNodes.length) {
-          const stop = el('br');
-          if (
-            interactive === true &&
-            (p.base.highlight ||
-              isDecorated(p.base, 'underline') ||
-              isDecorated(p.base, 'strike'))
-          ) {
-            // Keep the paragraph mark's insertion style on an inline box.
-            // An empty box has no background area until the first glyph arrives.
-            const span = el('span');
-            decorateRun(span, p.base);
-            span.append(stop);
-            line.append(span);
-          } else line.append(stop);
-        }
-        // The final newline in preformatted HTML does not draw a line box.
-        // A caret stop lets an authored trailing soft break keep its last row.
-        if (line.textContent.endsWith('\n')) line.append(el('br'));
-        if (p.bullet) {
-          const list = bulletList(p, o.size);
-          list.append(line);
-          text.append(list);
-        } else text.append(line);
-      }
+      appendParagraphs(text, o, interactive);
     } else {
       decorateRun(text, o);
       for (const [index, value] of o.text.split('\n').entries()) {

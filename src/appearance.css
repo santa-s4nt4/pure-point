@@ -75,6 +75,8 @@
     .paint-values input,
     .paint-percent,
     .layer-set button,
+    .table-actions button,
+    [data-cell-anchor],
     .panel-toggles .icon-btn[aria-pressed='true']
   ) {
   background-color: var(--control);

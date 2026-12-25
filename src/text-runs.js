@@ -38,6 +38,8 @@ export function startsEastAsian(text, run) {
 export const runFontFor = (text, run) =>
   startsEastAsian(text, run) ? run.eastAsianFont || run.font : run.font;
 
+export const boldFaceKey = (font, italic) => (italic ? 'i:' : 'n:') + font;
+
 export function isDecorated(style, key) {
   return key === 'underline'
     ? Boolean(style.underline && style.underline !== 'none')

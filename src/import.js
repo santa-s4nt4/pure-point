@@ -10,6 +10,7 @@ import { readDocumentMetadata } from './document-metadata.js';
 import { readLayerFlags } from './layer-xml.js';
 import { readPictureMedia } from './media-xml.js';
 import { readTable } from './table.js';
+import { detectShapeTables } from './table-detection.js';
 import { cssColor, rgbaHex } from './paint.js';
 import {
   hasPageNumberSetting,
@@ -202,6 +203,84 @@ function textStyle(n, fallback, theme) {
 }
 const alignment = (n) =>
   ({ ctr: 'center', r: 'right', l: 'left', just: 'justify' })[attr(n, 'algn')];
+function readParagraphs(elements, theme, textStyles, title = false, defaultSize = title ? 32 : 18) {
+  return elements.map((p, sourceParagraph) => {
+    const pp = child(p, 'pPr'),
+      level = 'lvl' + (1 + Number(attr(pp, 'lvl', 0))) + 'pPr';
+    const defaults = [];
+    let base = {
+      font: title ? theme.major : theme.minor,
+      eastAsianFont: title ? theme.majorEA : theme.minorEA,
+      fallbackFont: theme.minor,
+      eastAsianFallback: theme.minorEA,
+      size: defaultSize,
+      color: '#222222',
+      bold: false,
+      italic: false,
+    };
+    function applyParagraph(properties) {
+      if (!properties) return;
+      defaults.push(properties);
+      base = textStyle(child(properties, 'defRPr'), base, theme);
+    }
+    for (const style of textStyles) {
+      if (style.color) base.color = style.color;
+      applyParagraph(child(style.list, 'defPPr'));
+      applyParagraph(child(style.list, level));
+    }
+    applyParagraph(pp);
+    const runs = children(p)
+      .filter((r) => ['r', 'br', 'fld'].includes(r.localName))
+      .map((r, sourceRun) => ({
+        sourceParagraph,
+        sourceRun,
+        text: r.localName === 'br' ? '\n' : child(r, 't')?.textContent || '',
+        ...textStyle(child(r, 'rPr'), base, theme),
+      }));
+    const format = defaults.slice().reverse();
+    const space = (key) => {
+      const n = format.map((f) => child(f, key)).find(Boolean);
+      return child(n, 'spcPts')
+        ? Number(attr(child(n, 'spcPts'), 'val')) / 100
+        : child(n, 'spcPct')
+          ? percent(attr(child(n, 'spcPct'), 'val')) * base.size
+          : 0;
+    };
+    const bullet = format
+      .map((f) =>
+        children(f).find((t) =>
+          ['buNone', 'buChar', 'buAutoNum'].includes(t.localName)
+        )
+      )
+      .find(Boolean);
+    const indent = (key) =>
+      Number(first(...format.map((f) => attr(f, key))) || 0) / 12700;
+    const ls = format.map((f) => child(f, 'lnSpc')).find(Boolean);
+    const lineHeight = child(ls, 'spcPts')
+      ? Number(attr(child(ls, 'spcPts'), 'val')) / 100 + 'px'
+      : child(ls, 'spcPct')
+        ? percent(attr(child(ls, 'spcPct'), 'val'))
+        : undefined;
+    return {
+      sourceParagraph,
+      runs,
+      align: first(...format.map(alignment)) || 'left',
+      // In an empty Office paragraph the paragraph mark supplies the glyph
+      // metrics and insertion formatting, even when no a:r is present.
+      base: runs.some((r) => r.text)
+        ? base
+        : textStyle(child(p, 'endParaRPr'), base, theme),
+      before: space('spcBef'),
+      after: space('spcAft'),
+      level: Number(attr(pp, 'lvl', 0)),
+      margin: indent('marL'),
+      marginRight: indent('marR'),
+      indent: indent('indent'),
+      lineHeight,
+      bullet: bullet?.localName === 'buChar' ? attr(bullet, 'char') : '',
+    };
+  });
+}
 function matchPlaceholder(node, tree) {
   const ph = desc(node, 'ph');
   if (!ph) return;
@@ -300,7 +379,7 @@ function readShape(n, ctx, index, layer, master) {
   const table = n.localName === 'graphicFrame' && desc(n, 'tbl');
   if (table) {
     obj.kind = 'table';
-    obj.table = readTable(table, ctx.theme, color, textStyle);
+    obj.table = readTable(table, ctx.theme, color, readParagraphs);
   }
   if (n.localName === 'pic') {
     const crop = child(child(n, 'blipFill'), 'srcRect');
@@ -374,82 +453,7 @@ function readShape(n, ctx, index, layer, master) {
         color: color(child(child(source, 'style'), 'fontRef'), ctx.theme),
       })).reverse(),
     ];
-    obj.paragraphs = children(body, 'p').map((p, sourceParagraph) => {
-      const pp = child(p, 'pPr'),
-        level = 'lvl' + (1 + Number(attr(pp, 'lvl', 0))) + 'pPr';
-      const defaults = [];
-      let base = {
-        font: title ? ctx.theme.major : ctx.theme.minor,
-        eastAsianFont: title ? ctx.theme.majorEA : ctx.theme.minorEA,
-        fallbackFont: ctx.theme.minor,
-        eastAsianFallback: ctx.theme.minorEA,
-        size: title ? 32 : 18,
-        color: '#222222',
-        bold: false,
-        italic: false,
-      };
-      function applyParagraph(properties) {
-        if (!properties) return;
-        defaults.push(properties);
-        base = textStyle(child(properties, 'defRPr'), base, ctx.theme);
-      }
-      for (const style of textStyles) {
-        if (style.color) base.color = style.color;
-        applyParagraph(child(style.list, 'defPPr'));
-        applyParagraph(child(style.list, level));
-      }
-      applyParagraph(pp);
-      const runs = children(p)
-        .filter((r) => ['r', 'br', 'fld'].includes(r.localName))
-        .map((r, sourceRun) => ({
-          sourceParagraph,
-          sourceRun,
-          text: r.localName === 'br' ? '\n' : child(r, 't')?.textContent || '',
-          ...textStyle(child(r, 'rPr'), base, ctx.theme),
-        }));
-      const format = defaults.slice().reverse();
-      const space = (key) => {
-        const n = format.map((f) => child(f, key)).find(Boolean);
-        return child(n, 'spcPts')
-          ? Number(attr(child(n, 'spcPts'), 'val')) / 100
-          : child(n, 'spcPct')
-            ? percent(attr(child(n, 'spcPct'), 'val')) * base.size
-            : 0;
-      };
-      const bullet = format
-        .map((f) =>
-          children(f).find((t) =>
-            ['buNone', 'buChar', 'buAutoNum'].includes(t.localName)
-          )
-        )
-        .find(Boolean);
-      const indent = (key) =>
-        Number(first(...format.map((f) => attr(f, key))) || 0) / 12700;
-      const ls = format.map((f) => child(f, 'lnSpc')).find(Boolean);
-      const lineHeight = child(ls, 'spcPts')
-        ? Number(attr(child(ls, 'spcPts'), 'val')) / 100 + 'px'
-        : child(ls, 'spcPct')
-          ? percent(attr(child(ls, 'spcPct'), 'val'))
-          : undefined;
-      return {
-        sourceParagraph,
-        runs,
-        align: first(...format.map(alignment)) || 'left',
-        // In an empty Office paragraph the paragraph mark supplies the glyph
-        // metrics and insertion formatting, even when no a:r is present.
-        base: runs.some((r) => r.text)
-          ? base
-          : textStyle(child(p, 'endParaRPr'), base, ctx.theme),
-        before: space('spcBef'),
-        after: space('spcAft'),
-        level: Number(attr(pp, 'lvl', 0)),
-        margin: indent('marL'),
-        marginRight: indent('marR'),
-        indent: indent('indent'),
-        lineHeight,
-        bullet: bullet?.localName === 'buChar' ? attr(bullet, 'char') : '',
-      };
-    });
+    obj.paragraphs = readParagraphs(children(body, 'p'), ctx.theme, textStyles, title);
     obj.text = obj.paragraphs
       .map((p) => p.runs.map((r) => r.text).join(''))
       .join('\n');
@@ -588,10 +592,13 @@ export function importDeck(parts) {
     if (customConnectors(page).length) slidesToRepair.add(source);
     const label = readPageNumberLabel(page);
     if (label) pageNumberLabels.set(source, label);
+    const content = readSlidePage({
+      xml, media, doc, pres, page, rel, layoutPath, getRels,
+    });
+    if (!rel.some((link) => link.type === 'comments') && detectShapeTables(content, page))
+      slidesToRepair.add(source);
     return {
-      ...readSlidePage({
-        xml, media, doc, pres, page, rel, layoutPath, getRels,
-      }),
+      ...content,
       hidden: ['0', 'false'].includes(attr(page.documentElement, 'show')),
       notes: readNotes(rel.find((r) => r.type === 'notesSlide')?.target, doc),
       source,

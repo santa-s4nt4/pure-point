@@ -76,6 +76,10 @@ Use **Ctrl+W** to close a Windows document and **Ctrl+Alt+P** to present. Ctrl-c
 
 ## File compatibility
 
+Double-click a table cell to edit its text. Tab and Shift+Tab move between cells. You can also click a cell and press Enter or F2. Use **Design** to set the cell's text style, alignment and fill, change row height or column width, and insert or delete rows and columns. Paste a tab-separated block while editing a cell to fill a range. The whole range must fit. Merged cells retain their spans and remain editable. Row and column insertion and deletion are available on unmerged tables.
+
+On import, the editor recognizes complete grids drawn with bordered rectangles and a distinct, labeled header row. Saving converts matching grids to editable PowerPoint tables. Use **Save As** to keep the original drawing in a separate file.
+
 The desktop app can open presentations larger than 512 MB. It keeps a private working copy on disk and reads embedded images and video as needed. Saving streams the original package parts into the new PPTX. The 512 MiB memory guard applies to uncompressed XML only.
 
 The editor reads Latin and East Asian typefaces independently, including localized font names and fonts supplied by PowerPoint on this Mac. For missing glyphs, it uses the Japanese run's character set to choose an Office substitute when applicable, then falls back to the slide theme. Text edits preserve the original PowerPoint font names and formatting of surrounding runs.

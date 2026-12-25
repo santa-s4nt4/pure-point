@@ -2,19 +2,19 @@ import { test, expect } from '@playwright/test';
 import { strToU8, zipSync } from 'fflate';
 import { openFileWindow } from './document-window.js';
 
-async function openStyledDeck(page, multiple = false) {
+async function openStyledDeck(page, { multiple = false, singleWeight = false } = {}) {
   await page.goto('/');
-  const parts = await page.evaluate(async (multiple) => {
+  const parts = await page.evaluate(async ({ multiple, singleWeight }) => {
     const { blankDeck, textItem } = await import('/src/model.js');
     const { exportDeck } = await import('/src/export.js');
     const deck = blankDeck();
-    const object = textItem('主な機能Web', 80, 80, 360, 80, 32, {
-      font: 'Arial', eastAsianFont: '游ゴシック', bold: true,
+    const object = textItem('主な機能Web', 80, 80, 360, 80, singleWeight ? 9 : 32, {
+      font: 'Arial', eastAsianFont: singleWeight ? 'ＭＳ Ｐゴシック' : '游ゴシック', bold: true,
     });
     const base = { ...object };
     object.paragraphs = [{
       base,
-      runs: [{ ...base, text: '主な機能' }, { ...base, text: 'Web', italic: true }],
+      runs: [{ ...base, text: '主な機能' }, { ...base, text: 'Web', bold: !singleWeight, italic: true }],
     }];
     deck.slides[0].items.push(object);
     if (multiple)
@@ -22,12 +22,13 @@ async function openStyledDeck(page, multiple = false) {
         font: 'Arial', eastAsianFont: 'Yu Gothic Medium',
       }));
     return exportDeck(deck);
-  }, multiple);
+  }, { multiple, singleWeight });
   await page.addInitScript((parts) => {
     window.isTauri = true;
     const faces = [
       { family: 'Arial', full: 'Arial', style: 'Regular', postscript: 'ArialMT' },
       { family: 'Arial', full: 'Arial Bold', style: 'Bold', bold: true, postscript: 'Arial-BoldMT' },
+      { family: 'MS PGothic', aliases: ['ＭＳ Ｐゴシック'], style: 'Regular', postscript: 'MS-PGothic' },
       ...['Regular', 'Medium', 'Bold'].map((style) => ({
         family: 'Yu Gothic', full: 'Yu Gothic ' + style, postscript: 'YuGothic-' + style,
         style, aliases: ['游ゴシック'], bold: style === 'Bold', weight: style === 'Medium' ? 0.2 : 0,
@@ -96,8 +97,45 @@ test('Style and Bold agree across Japanese and Latin runs, undo and PPTX save', 
   expect(saved.runs).toEqual(Array(2).fill(['Arial', 'Yu Gothic', false, false]));
 });
 
+test('Single-weight fonts keep a distinct Bold style, including after a PPTX round trip', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+    // Exercise the native registration path even on runners without Office.
+    FontFace.prototype.load = function () { return Promise.resolve(this); };
+  });
+  await openStyledDeck(page, { singleWeight: true });
+  const text = page.locator('.artboard .item-text');
+  const run = text.locator('[data-run-index]').first();
+  const style = page.getByLabel('Style', { exact: true });
+  await text.click();
+  await expect(page.getByLabel('Font family', { exact: true })).toHaveValue('MS PGothic');
+  await expect(style.locator('option:checked')).toHaveText('Bold');
+  await expect(run).toHaveCSS('font-weight', '700');
+  await expect(run).toHaveCSS('font-synthesis', 'style');
+  await expect(run).toHaveCSS('-webkit-text-stroke-width', '0.225px');
+  const latin = text.getByText('Web', { exact: true });
+  await expect(latin).toHaveCSS('font-weight', '400');
+  await expect(latin).toHaveCSS('-webkit-text-stroke-width', '0px');
+  await style.selectOption({ label: 'Regular' });
+  await expect(run).toHaveCSS('font-weight', '400');
+  await expect(run).toHaveCSS('-webkit-text-stroke-width', '0px');
+  await style.selectOption({ label: 'Bold' });
+  await expect(latin).toHaveCSS('font-weight', '700');
+  await expect(latin).toHaveCSS('-webkit-text-stroke-width', '0px');
+  await page.locator('.p-menu').click();
+  await page.locator('[data-action=save]').click();
+  await expect(page.locator('#status')).toHaveText('Saved');
+  const saved = await page.evaluate(async () => {
+    const { importDeck } = await import('/src/import.js');
+    const { deck } = importDeck(window.savedParts);
+    const runs = deck.slides[0].items[0].paragraphs[0].runs;
+    return runs.map(({ font, eastAsianFont, bold }) => [font, eastAsianFont, bold]);
+  });
+  expect(saved).toEqual(Array(2).fill(['Arial', 'MS PGothic', true]));
+});
+
 test('Design uses installed faces for multiple text boxes and keeps Japanese and Latin font slots separate', async ({ page }) => {
-  await openStyledDeck(page, true);
+  await openStyledDeck(page, { multiple: true });
   const boxes = page.locator('.artboard > .scene > [data-id]');
   await boxes.first().click();
   await boxes.last().click({ modifiers: ['Shift'] });

@@ -98,7 +98,10 @@ function restorePosition(lines, mark) {
   return edge(line, true);
 }
 
-export function inlineText({ item, object, event, finish, onInput, toLocal }) {
+export function inlineText({
+  item, object, event, finish, onInput, toLocal,
+  owner = object, target = (o) => o, onTab, onPasteGrid,
+}) {
   const input = item.querySelector(':scope>.item-text');
   if (!input) return null;
   const scene = item.closest('.scene');
@@ -121,7 +124,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
     options = { signal: controller.signal };
   item.classList.add('editing-text');
   input.setAttribute('role', 'textbox');
-  input.setAttribute('aria-label', 'Slide text');
+  input.setAttribute('aria-label', owner.kind === 'table' ? 'Table cell' : 'Slide text');
   input.setAttribute('aria-multiline', 'true');
   input.contentEditable = 'true';
   input.spellcheck = false;
@@ -309,11 +312,9 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
     'paste',
     (e) => {
       e.preventDefault();
-      document.execCommand(
-        'insertText',
-        false,
-        e.clipboardData?.getData('text/plain') || ''
-      );
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (onPasteGrid && text.includes('\t')) onPasteGrid(text);
+      else document.execCommand('insertText', false, text);
     },
     options
   );
@@ -323,7 +324,10 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
       if (e.isComposing || composing || e.keyCode === 229) return;
       if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        indentSelection(e.shiftKey ? -1 : 1);
+        if (onTab) {
+          e.stopPropagation();
+          onTab(e.shiftKey);
+        } else indentSelection(e.shiftKey ? -1 : 1);
         return;
       }
       if (
@@ -390,7 +394,7 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
   caretAt(input, event, screenRect);
   paintCaret();
   return {
-    o: object,
+    o: owner,
     input,
     read: () => touched ? rows.map((p) => p.text).join('\n') : object.text,
     changed() {
@@ -409,8 +413,8 @@ export function inlineText({ item, object, event, finish, onInput, toLocal }) {
         })
       );
     },
-    apply(target = object) {
-      if (touched) applyParagraphs(target, rows);
+    apply(destination = owner) {
+      if (touched) applyParagraphs(target(destination), rows);
     },
     remember,
     restore,

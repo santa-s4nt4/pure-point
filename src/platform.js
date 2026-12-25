@@ -1,4 +1,5 @@
 import { mediaMime } from './media-format.js';
+import { boldFaceKey } from './text-runs.js';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 export const native = isTauri();
@@ -306,9 +307,21 @@ async function registerTypeface(font, faces, bold = false, italic = false) {
       };
     const src = await sourceFor(face.postscript);
     document.fonts.add(await new FontFace(alias, src, descriptors).load());
+    // WebKit's synthetic bold widens single-weight faces such as MS PGothic.
+    // Embolden the outlines without changing advances or the PPTX weight.
+    // Install the rule only once the requested face actually loaded, so a
+    // missing font can still fall back to a genuine bold face.
+    let weightRule = '';
+    if (nativeMac && bold && !face.bold) {
+      const selector = CSS.escape(boldFaceKey(font, italic));
+      weightRule = `[data-bold-face="${selector}"]{font-synthesis:style;-webkit-text-stroke-width:0.025em}`;
+      const style = document.createElement('style');
+      style.textContent = weightRule;
+      document.head.append(style);
+    }
     pdfFontRules.set(
       key,
-      `@font-face{font-family:"${CSS.escape(alias)}";src:${src};font-weight:${descriptors.weight};font-style:${descriptors.style}}`
+      `@font-face{font-family:"${CSS.escape(alias)}";src:${src};font-weight:${descriptors.weight};font-style:${descriptors.style}}${weightRule}`
     );
   } catch (error) {
     loaded.delete(key);
