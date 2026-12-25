@@ -6,6 +6,12 @@ A Windows and macOS slide editor built with Rust and Tauri. On Windows 10/11 x64
 
 On macOS, New and startup read `~/Library/CloudStorage/OneDrive-電通/zero/template.potx`. The editor opens a fresh **untitled.pptx** based on that template. Opening a file reuses an untouched untitled editor. Saved or edited presentations stay in their own window. Opening a PPTX from Finder when pure-point is closed opens the file directly. Use **⌘W** to close the active presentation. The first Save asks for a name and location. If that file is absent, the app starts with a built-in title slide. On Windows, the app looks for `zero\template.potx` under `%OneDriveCommercial%`. Use **Open with → pure-point** in File Explorer to open an existing PPTX. The template stays in OneDrive. A widescreen template uses a 1920 × 1080 design canvas, with editable position and dimensions in pixels. Font sizes are in PowerPoint points. Opening an existing presentation retains its page dimensions.
 
+### Saving a synced presentation
+
+**Save** keeps the current filename, including any numbers already in the name. The desktop editor skips repeat saves with no changes and prepares the complete PPTX before publishing it. On macOS, it coordinates reads and writes with the file provider. On Windows, it uses the system file replacement operation to preserve file metadata.
+
+If another window or sync client has changed, moved, or deleted the file since you opened or last saved it, the editor stops the save and keeps your edits open. Use **Save As** to keep those edits in a separate file, or reopen the updated original. The editor never automatically chooses a numbered name.
+
 ### Sharing a Dentsu OneDrive file
 
 On Windows, **Share…** reveals a saved presentation in your work OneDrive folder in File Explorer. Use OneDrive’s context menu to choose the recipients and permissions.

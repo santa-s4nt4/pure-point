@@ -1,8 +1,8 @@
 // Run on the Windows runner against the installed release, including its real IPC.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { chromium, expect } from '@playwright/test';
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { emu, rawSlide, rels } from '../src/xml.js';
@@ -49,9 +49,15 @@ const entries = Object.fromEntries(Object.entries(parts).map(([path, xml]) => [p
 entries['ppt/media/clipboard-colors.png'] = await readFile(new URL('../tests/fixtures/clipboard-colors.png', import.meta.url));
 entries['ppt/media/damaged.png'] = new Uint8Array([0, 0, 0]);
 await writeFile(file, zipSync(entries));
+const metadata = file + ':pure-point-test';
+await writeFile(metadata, 'Keep the original named stream');
 const endpoint = 'http://127.0.0.1:9222';
 const app = spawn(process.argv[2], [file], {
-  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' },
+  env: {
+    ...process.env,
+    OneDriveCommercial: dir,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222',
+  },
   stdio: 'inherit',
 });
 const stopped = new Promise(resolve => app.once('exit', resolve));
@@ -154,15 +160,20 @@ try {
   await page.getByRole('button', { name: 'Show page numbers' }).click();
   await expect(page.locator('.artboard .slide-page-number')).toHaveText('1');
   await page.keyboard.press('Control+s');
-  await expect.poll(async () => {
-    const xml = unzipSync(await readFile(file))['ppt/notesSlides/notesSlide1.xml'];
-    return xml && strFromU8(xml);
-  }).toContain('Windows round trip');
+  await expect(page.locator('#status')).toHaveText('Saved');
   const saved = unzipSync(await readFile(file));
+  expect(strFromU8(saved['ppt/notesSlides/notesSlide1.xml'])).toContain('Windows round trip');
   expect(strFromU8(saved['ppt/presentation.xml'])).toContain(
     '<p:sldSz cx="8572500" cy="12382500"'
   );
   expect(strFromU8(saved['ppt/slides/slide1.xml'])).toContain('<a:t>1</a:t>');
+  await notes.fill('Second save in the same document');
+  await page.keyboard.press('Control+s');
+  await expect(page.locator('#status')).toHaveText('Saved');
+  const updated = unzipSync(await readFile(file));
+  expect(strFromU8(updated['ppt/notesSlides/notesSlide1.xml'])).toContain('Second save in the same document');
+  expect(await readFile(metadata, 'utf8')).toBe('Keep the original named stream');
+  expect(await readdir(dir)).toEqual([basename(file)]);
   const opened = context.waitForEvent('page');
   await page.getByRole('button', { name: 'Open presentation window' }).click();
   const viewer = await opened;

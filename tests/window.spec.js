@@ -188,6 +188,105 @@ test('Appearance follows the system and remembers an explicit override', async (
   await expect(page.locator('#status')).toHaveText('Not saved yet');
 });
 
+async function openNativePresentation(page, legacyConnector = false) {
+  await page.goto('/');
+  const parts = await page.evaluate(async (legacyConnector) => {
+    const { blankDeck, shape } = await import('/src/model.js');
+    const { exportDeck } = await import('/src/export.js');
+    const deck = blankDeck();
+    if (legacyConnector) {
+      deck.slides[0].items.push(shape('line', 'Curve', 25, 25, 100, 50, {
+        contours: [{ closed: false, nodes: [{ x: 0, y: 0 }, { x: 1000, y: 1000 }] }],
+      }));
+    }
+    const parts = exportDeck(deck);
+    const path = 'ppt/slides/slide1.xml';
+    if (legacyConnector)
+      parts.xml[path] = parts.xml[path]
+        .replaceAll('p:sp>', 'p:cxnSp>')
+        .replaceAll('p:nvSpPr>', 'p:nvCxnSpPr>')
+        .replace('<p:cNvSpPr/>', '<p:cNvCxnSpPr/>');
+    return parts;
+  }, legacyConnector);
+  await page.addInitScript((parts) => {
+    window.isTauri = true;
+    window.writes = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback: () => 1,
+      async invoke(command, args) {
+        if (command === 'system_fonts') return [];
+        if (command === 'open_document')
+          return { id: 1, path: '/OneDrive-Example/発表 (1).pptx', parts };
+        if (command === 'save_document') {
+          window.writes.push(args);
+          if (window.conflict && args.path)
+            throw Error('This presentation was changed outside this window.');
+          return args.path || '/OneDrive-Example/別名.pptx';
+        }
+      },
+    };
+  }, parts);
+  await page.reload();
+  await expect(page.locator('#status')).toHaveText('Saved');
+}
+
+async function documentCommand(page, command) {
+  await page.locator('.p-menu').click();
+  await page.locator('.menu [data-action="' + command + '"]').click();
+}
+
+test('Native Save skips clean revisions, respects Save As and writes an undo restoring the original', async ({ page }) => {
+  await openNativePresentation(page);
+  const paths = () => page.evaluate(() => window.writes.map((write) => write.path));
+  const source = '/OneDrive-Example/発表 (1).pptx';
+  await documentCommand(page, 'save');
+  expect(await paths()).toEqual([]);
+  await page.getByRole('button', { name: 'Toggle script' }).click();
+  const notes = page.getByLabel('Slide script');
+  await notes.fill('Updated');
+  await documentCommand(page, 'save');
+  await documentCommand(page, 'save');
+  expect(await paths()).toEqual([source]);
+  await documentCommand(page, 'undo');
+  await expect(notes).toHaveValue('');
+  await documentCommand(page, 'save');
+  expect(await paths()).toEqual([source, source]);
+  await documentCommand(page, 'saveAs');
+  await documentCommand(page, 'save');
+  await notes.fill('Edited after Save As');
+  await documentCommand(page, 'save');
+  expect(await paths()).toEqual([source, source, null, '/OneDrive-Example/別名.pptx']);
+});
+
+test('A sync conflict keeps the edits open and never falls back to an automatic Save As', async ({ page }) => {
+  await openNativePresentation(page);
+  await page.getByRole('button', { name: 'Toggle script' }).click();
+  const notes = page.getByLabel('Slide script');
+  await notes.fill('Pending changes');
+  await page.evaluate(() => { window.conflict = true; });
+  await documentCommand(page, 'save');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('changed outside this window');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(page.locator('#status')).toHaveText('Unsaved changes');
+  await expect(notes).toHaveValue('Pending changes');
+  expect(await page.evaluate(() => window.writes.map((write) => write.path)))
+    .toEqual(['/OneDrive-Example/発表 (1).pptx']);
+  await documentCommand(page, 'saveAs');
+  await expect(page.locator('#status')).toHaveText('Saved');
+  await expect(page.locator('.doc-name')).toHaveText('別名.pptx');
+});
+
+test('Native Save repairs an untouched legacy connector only once', async ({ page }) => {
+  await openNativePresentation(page, true);
+  await documentCommand(page, 'save');
+  await documentCommand(page, 'save');
+  const writes = await page.evaluate(() => window.writes);
+  expect(writes).toHaveLength(1);
+  expect(writes[0].changes.xml['ppt/slides/slide1.xml']).toContain('<p:sp>');
+});
+
 test('Native New and Open leave edits in their window, and a new template title saves with 1.5 spacing', async ({
   page,
 }) => {
@@ -207,6 +306,7 @@ test('Native New and Open leave edits in their window, and a new template title 
   await page.addInitScript((parts) => {
     window.isTauri = true;
     window.requestedWindows = [];
+    window.savedPaths = [];
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'document-1' } },
       transformCallback: () => 1,
@@ -218,6 +318,7 @@ test('Native New and Open leave edits in their window, and a new template title 
           window.requestedWindows.push(args.pick);
         if (command === 'save_document') {
           window.savedChanges = args.changes;
+          window.savedPaths.push(args.path);
           return '/tmp/test.pptx';
         }
       },
@@ -225,6 +326,10 @@ test('Native New and Open leave edits in their window, and a new template title 
   }, parts);
   await page.reload();
   const title = page.locator('.artboard .item[data-id]').first();
+  await expect(page.locator('#status')).toHaveText('Not saved yet');
+  await documentCommand(page, 'save');
+  await expect(page.locator('#status')).toHaveText('Saved');
+  expect(await page.evaluate(() => window.savedPaths)).toEqual([null]);
   await title.click();
   await expect(page.getByLabel('Line spacing', { exact: true })).toHaveValue(
     '1.5'
@@ -241,6 +346,7 @@ test('Native New and Open leave edits in their window, and a new template title 
     false,
     true,
   ]);
+  expect(await page.evaluate(() => window.savedPaths)).toEqual([null, '/tmp/test.pptx']);
   await expect(page.getByRole('textbox', { name: 'Slide script' })).toHaveValue(
     'Keep this window'
   );

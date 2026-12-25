@@ -125,6 +125,7 @@ let history = [],
   future = [],
   currentRevision = 0,
   savedRevision = 0,
+  pendingRepair = false,
   serial = 0,
   lastDirty = false,
   drag = null;
@@ -1868,6 +1869,10 @@ function menu(anchor, rows, point) {
 async function save(as) {
   finishText();
   const revision = currentRevision;
+  if (platform.native && !as && path && revision === savedRevision && !pendingRepair) {
+    toast('No changes to save.');
+    return true;
+  }
   noteRevision = null;
   const changes = exportDeck(deck, base, assets);
   const output = await platform.savePackage(
@@ -1880,6 +1885,7 @@ async function save(as) {
   path = output;
   refreshSharing();
   savedRevision = revision;
+  pendingRepair = false;
   status();
   toast('Presentation saved.');
   return true;
@@ -1922,6 +1928,7 @@ function reset(next, nextBase, nextTitle, nextPath) {
   history = [];
   future = [];
   currentRevision = savedRevision = ++serial;
+  pendingRepair = Boolean(base?.slidesToRepair?.size);
   setSelection([]);
   index = 0;
   tool = 'pointer';

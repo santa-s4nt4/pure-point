@@ -3,6 +3,7 @@ fn compile_macos() {
     println!("cargo:rerun-if-changed=native/movie.m");
     println!("cargo:rerun-if-changed=native/color-sampler.m");
     println!("cargo:rerun-if-changed=native/clipboard.m");
+    println!("cargo:rerun-if-changed=native/document.m");
     println!("cargo:rerun-if-changed=native/text-fonts.m");
     cc::Build::new()
         .file("src/pdf.m")
@@ -10,6 +11,7 @@ fn compile_macos() {
         .file("native/movie.m")
         .file("native/color-sampler.m")
         .file("native/clipboard.m")
+        .file("native/document.m")
         .flag("-fobjc-arc")
         .flag("-Wno-deprecated-declarations")
         .compile("pp_pdf");

@@ -667,7 +667,7 @@ mod tests {
             .insert(name.clone(), movie.asset.token.clone());
         let dir = new_dir().unwrap();
         let out = dir.path().join("movie.pptx");
-        package::save(&out, None, changes).unwrap();
+        package::save(&out, None, changes, None).unwrap();
         let reopened = package::preview(&package::read(&out).unwrap()).unwrap();
         let embedded = &reopened.media[&name];
         let mut a = open_file(&movie.asset.token).unwrap();

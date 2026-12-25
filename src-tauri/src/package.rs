@@ -1,3 +1,4 @@
+use crate::storage;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,7 +8,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use tempfile::{NamedTempFile, TempDir};
+use tempfile::TempDir;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
 /// Private, immutable archive shared by the open document and its media tokens.
@@ -19,6 +20,10 @@ pub struct Source {
 impl Source {
     pub fn open(&self) -> Result<File, String> {
         File::open(self.directory.path().join("source.pptx")).map_err(|e| e.to_string())
+    }
+
+    pub fn version(&self) -> Result<storage::Version, String> {
+        storage::version(&self.directory.path().join("source.pptx"))
     }
 }
 
@@ -35,7 +40,7 @@ pub fn read(path: &Path) -> Result<Arc<Source>, String> {
         .map_err(|e| e.to_string())?;
     // The destination must not exist for fs::copy to use macOS's APFS clone.
     // Across volumes the same call copies to disk without buffering the file in RAM.
-    fs::copy(path, directory.path().join("source.pptx"))
+    storage::copy_source(path, &directory.path().join("source.pptx"))
         .map_err(|e| format!("Could not make a working copy of the presentation: {e}"))?;
     Ok(Arc::new(Source { directory }))
 }
@@ -162,11 +167,13 @@ fn read_preview(
     Ok(())
 }
 
-pub fn save(path: &Path, original: Option<&Source>, changes: Changes) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .ok_or("Choose a destination to save the presentation.")?;
-    let mut temp = NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+pub fn save(
+    path: &Path,
+    original: Option<&Source>,
+    changes: Changes,
+    expected: Option<&storage::Version>,
+) -> Result<storage::Version, String> {
+    let mut temp = storage::stage(path)?;
     let unchanged = changes.video_files.is_empty()
         && changes.xml.is_empty()
         && changes.media.is_empty()
@@ -224,8 +231,7 @@ pub fn save(path: &Path, original: Option<&Source>, changes: Changes) -> Result<
         output.finish().map_err(|e| e.to_string())?;
     }
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| e.to_string())?;
-    Ok(())
+    storage::commit(temp, path, expected)
 }
 
 #[cfg(test)]
@@ -254,7 +260,15 @@ mod tests {
         let source = read(&path).unwrap();
         // Another writer may replace or truncate the opened path while we edit.
         fs::write(&path, b"external edit").unwrap();
-        save(&path, Some(&source), Changes::default()).unwrap();
+        assert!(save(
+            &path,
+            Some(&source),
+            Changes::default(),
+            Some(&source.version().unwrap())
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"external edit");
+        let restored = save(&path, Some(&source), Changes::default(), None).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), original);
         let mut edited = Changes::default();
         edited
@@ -263,7 +277,7 @@ mod tests {
         edited
             .removed
             .insert("ppt/notesSlides/notesSlide2.xml".into());
-        save(&path, Some(&source), edited).unwrap();
+        save(&path, Some(&source), edited, Some(&restored)).unwrap();
         let mut result = ZipArchive::new(File::open(path).unwrap()).unwrap();
         assert!(result.by_name("ppt/notesSlides/notesSlide2.xml").is_err());
         for (name, expected) in [
@@ -319,7 +333,13 @@ mod tests {
         assert_eq!(parts.media[image].mime, "image/tiff");
         let mut edited = Changes::default();
         edited.xml.insert(slide.into(), "<edited/>".into());
-        save(&path, Some(&source), edited).unwrap();
+        save(
+            &path,
+            Some(&source),
+            edited,
+            Some(&source.version().unwrap()),
+        )
+        .unwrap();
         let mut result = ZipArchive::new(File::open(&path).unwrap()).unwrap();
         {
             let mut video = result.by_name(movie).unwrap();

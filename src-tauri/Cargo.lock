@@ -2649,10 +2649,12 @@ dependencies = [
  "plist",
  "rfd",
  "serde",
+ "sha2 0.11.1",
  "tauri",
  "tauri-build",
  "tempfile",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -12,6 +12,7 @@ mod player;
 mod presentation;
 #[cfg(target_os = "macos")]
 mod sharing;
+mod storage;
 #[cfg(windows)]
 mod windows;
 
@@ -37,6 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WebviewWindowBuil
 #[derive(Default)]
 struct Documents {
     sources: Mutex<HashMap<u64, Arc<package::Source>>>,
+    saved: Mutex<HashMap<String, (PathBuf, storage::Version)>>,
     sequence: AtomicU64,
     incoming: Mutex<HashMap<String, PathBuf>>,
     dirty: Mutex<HashSet<String>>,
@@ -172,6 +174,7 @@ async fn save_document(
     name: String,
     changes: package::Changes,
 ) -> Result<Option<PathBuf>, String> {
+    let overwrite = path.is_some();
     let path = match path {
         Some(p) => p,
         None => match AsyncFileDialog::new()
@@ -197,12 +200,24 @@ async fn save_document(
         ),
         None => None,
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        package::save(&path, source.as_deref(), changes)?;
-        Ok(Some(path))
+    let previous = state.saved.lock().unwrap().get(window.label()).cloned();
+    let (path, version) = tauri::async_runtime::spawn_blocking(move || {
+        let expected = match (overwrite, previous) {
+            (false, _) => None,
+            (true, Some((last_path, version))) if last_path == path => Some(version),
+            (true, _) => Some(source.as_ref().ok_or(storage::CONFLICT)?.version()?),
+        };
+        let version = package::save(&path, source.as_deref(), changes, expected.as_ref())?;
+        Ok::<_, String>((path, version))
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    state
+        .saved
+        .lock()
+        .unwrap()
+        .insert(window.label().to_owned(), (path.clone(), version));
+    Ok(Some(path))
 }
 #[derive(Serialize)]
 struct Typeface {
@@ -257,6 +272,7 @@ fn finish_close(
     quitting: bool,
 ) -> Result<(), String> {
     window.destroy().map_err(|e| e.to_string())?;
+    state.saved.lock().unwrap().remove(window.label());
     state.dirty.lock().unwrap().remove(window.label());
     if quitting {
         window.app_handle().exit(0);
